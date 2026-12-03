@@ -1,0 +1,66 @@
+diff --git a/app/handler.js b/app/handler.js
+index 53041b9..694505e 100644
+--- a/app/handler.js
++++ b/app/handler.js
+@@ -5,6 +5,7 @@ const { readFileSync } = require('node:fs');
+ const { join } = require('node:path');
+ const { performance } = require('node:perf_hooks');
+ const defaultRelease = require('./release');
++const { createReservations } = require('./reservations');
+ 
+ const assets = new Map([
+   ['/', ['index.html', 'text/html; charset=utf-8']],
+@@ -23,12 +24,7 @@ function createOrderId() {
+   return crypto.randomUUID().slice(0, 8).toUpperCase();
+ }
+ 
+-// There is no inventory service behind the page, so a reservation always succeeds.
+-async function defaultReserveTickets() {
+-  return { reserved: true };
+-}
+-
+-function createHandler({ telemetry, reserveTickets = defaultReserveTickets, release = defaultRelease } = {}) {
++function createHandler({ telemetry, reserveTickets = createReservations(), release = defaultRelease } = {}) {
+   const releaseProperties = { releaseSha: release.sha, appVersion: release.version };
+ 
+   function track(method, data) {
+diff --git a/app/reservations.js b/app/reservations.js
+new file mode 100644
+index 0000000..1076626
+--- /dev/null
++++ b/app/reservations.js
+@@ -0,0 +1,34 @@
++'use strict';
++
++// The built-in reservation: there is no inventory service behind the page, so a
++// reservation always succeeds. It keeps a hold for each order and writes a
++// summary of every tenth hold to the audit trail.
++
++const AUDIT_EVERY = 10;
++const AUDIT_LIMIT = 50;
++
++function createReservations() {
++  let count = 0;
++  const audit = [];
++
++  function summarize(hold) {
++    return `${hold.orderId} ${hold.seats} seat(s) ${hold.pricing.tier}`;
++  }
++
++  return async function reserveTickets({ orderId }) {
++    count += 1;
++    const seats = 1 + (count % 4);
++    const hold = {
++      orderId,
++      seats,
++      pricing: seats > 1 ? { tier: seats > 2 ? 'group' : 'pair' } : undefined,
++    };
++    if (count % AUDIT_EVERY === 0) {
++      audit.push(summarize(hold));
++      if (audit.length > AUDIT_LIMIT) audit.shift();
++    }
++    return { reserved: true };
++  };
++}
++
++module.exports = { createReservations };

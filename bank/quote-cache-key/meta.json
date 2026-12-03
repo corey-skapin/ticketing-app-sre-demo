@@ -1,0 +1,41 @@
+{
+  "id": "quote-cache-key",
+  "title": "Price quotes are cached without the seat count",
+  "base": "v1.2.0",
+  "difficulty": { "level": 3, "label": "medium" },
+  "symptom": "About 1 checkout in 7 fails with HTTP 500. The failures start shortly after a restart and always involve four-seat baskets; two-seat baskets never fail.",
+  "intermittent": {
+    "trigger": "Quotes are cached by tier only. The first quote for each tier covers two seats, so every later four-seat basket for that tier gets a two-seat quote and fails the basket check. With the simulated baskets that is every 7th checkout since the app started.",
+    "ratePerRequest": 0.1428,
+    "firstOccurrence": "the 7th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions with the message 'Quote for <tier> covers 2 seats but order <id> holds 4'",
+      "Failures at every 7th request, across all three tiers",
+      "A restart clears the failures until the next four-seat basket"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage startswith 'Quote for' | summarize count() by outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 14,
+    "contains": "if (!quotes.has(tier)) {",
+    "relatedLines": [15, 17]
+  },
+  "release": { "commitMessage": "Cache price quotes by tier" },
+  "tests": {
+    "file": "quote-cache-key.test.js",
+    "failOnFault": [
+      "the seventh checkout, a four-seat basket, succeeds",
+      "twenty checkouts all succeed, whatever their seat count"
+    ],
+    "passOnFault": [
+      "the first six checkouts, all for two seats, succeed"
+    ]
+  }
+}

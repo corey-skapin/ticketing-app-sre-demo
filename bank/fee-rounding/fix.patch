@@ -1,0 +1,23 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index d23acc0..4d29018 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -10,7 +10,8 @@ const BASKETS = [
+ ];
+ 
+ const lineFee = (priceCents) => Math.round(priceCents * FEE_RATE);
+-const orderFee = (subtotalCents) => Math.round(subtotalCents * FEE_RATE);
++// The fee is rounded per ticket, so the order is charged what its lines show.
++const orderFee = (priceCents, seats) => lineFee(priceCents) * seats;
+ 
+ function createReservations() {
+   let count = 0;
+@@ -19,7 +20,7 @@ function createReservations() {
+     const [priceCents, seats] = BASKETS[count % BASKETS.length];
+     count += 1;
+     const shown = lineFee(priceCents) * seats;
+-    const charged = orderFee(priceCents * seats);
++    const charged = orderFee(priceCents, seats);
+     if (shown !== charged) {
+       throw new Error(`Booking fee does not reconcile for order ${orderId}: shown ${shown}, charged ${charged}`);
+     }

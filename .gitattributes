@@ -1,0 +1,4 @@
+bank/**/*.patch text eol=lf
+bank/**/*.json text eol=lf
+bank/**/*.md text eol=lf
+bank/**/*.js text eol=lf

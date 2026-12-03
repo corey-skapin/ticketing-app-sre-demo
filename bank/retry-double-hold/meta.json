@@ -1,0 +1,42 @@
+{
+  "id": "retry-double-hold",
+  "title": "A retried hold is placed twice",
+  "base": "v1.2.0",
+  "difficulty": { "level": 4, "label": "hard" },
+  "symptom": "No checkout fails. About 1 in 8 requests is much slower than the rest, and those requests carry a holds dimension of 2: the order holds its tickets twice.",
+  "intermittent": {
+    "trigger": "When the hold service is slow to acknowledge (every eighth call), the caller times out after 40 ms and retries. The first call has already placed its hold, so the retry holds the order a second time.",
+    "ratePerRequest": 0.125,
+    "firstOccurrence": "the 8th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests: duration and the holds custom dimension, filtered by the release's releaseSha dimension",
+    "signals": [
+      "A bimodal request duration: most requests take a few milliseconds and about 1 in 8 takes about 40 ms",
+      "customDimensions.holds == '2' on exactly those slow requests, and the property absent on the rest",
+      "No exceptions and no failed requests, so an availability alert never fires"
+    ],
+    "kql": "requests | where customDimensions.releaseSha == '<release>' | summarize count() by tostring(customDimensions.holds), bin(duration, 10)"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 18,
+    "contains": "holds.set(orderId, (holds.get(orderId) || 0) + 1)",
+    "relatedLines": [38, 39]
+  },
+  "release": { "commitMessage": "Retry slow hold acknowledgements once" },
+  "tests": {
+    "file": "retry-double-hold.test.js",
+    "failOnFault": [
+      "the reservation whose acknowledgement is slow still holds its order once",
+      "no checkout in the first 24 is tracked with more than one hold"
+    ],
+    "passOnFault": [
+      "the first seven reservations hold each order once",
+      "a slow acknowledgement is retried and the checkout still succeeds"
+    ]
+  }
+}

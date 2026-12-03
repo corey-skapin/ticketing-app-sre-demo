@@ -1,0 +1,114 @@
+diff --git a/app/handler.js b/app/handler.js
+index 53041b9..6636ab5 100644
+--- a/app/handler.js
++++ b/app/handler.js
+@@ -5,6 +5,7 @@ const { readFileSync } = require('node:fs');
+ const { join } = require('node:path');
+ const { performance } = require('node:perf_hooks');
+ const defaultRelease = require('./release');
++const { createReservations } = require('./reservations');
+ 
+ const assets = new Map([
+   ['/', ['index.html', 'text/html; charset=utf-8']],
+@@ -23,12 +24,7 @@ function createOrderId() {
+   return crypto.randomUUID().slice(0, 8).toUpperCase();
+ }
+ 
+-// There is no inventory service behind the page, so a reservation always succeeds.
+-async function defaultReserveTickets() {
+-  return { reserved: true };
+-}
+-
+-function createHandler({ telemetry, reserveTickets = defaultReserveTickets, release = defaultRelease } = {}) {
++function createHandler({ telemetry, reserveTickets = createReservations(), release = defaultRelease } = {}) {
+   const releaseProperties = { releaseSha: release.sha, appVersion: release.version };
+ 
+   function track(method, data) {
+@@ -39,7 +35,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
+     }
+   }
+ 
+-  function trackCheckout(started, success) {
++  function trackCheckout(started, success, reservation) {
+     track('trackRequest', {
+       name: 'POST /checkout',
+       url: 'http://localhost/checkout', // Never trust Host/query parameters in telemetry.
+@@ -50,6 +46,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
+       properties: {
+         simulated: 'true', outcome: success ? 'reserved' : 'failed', 'http.method': 'POST',
+         ...releaseProperties,
++        ...(reservation?.holds > 1 ? { holds: String(reservation.holds) } : {}),
+       },
+     });
+   }
+@@ -85,8 +82,9 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
+ 
+     const started = performance.now();
+     const orderId = createOrderId();
++    let reservation;
+     try {
+-      await reserveTickets({ orderId });
++      reservation = await reserveTickets({ orderId });
+     } catch (error) {
+       const failure = error instanceof Error ? error : new Error(String(error));
+       track('trackException', {
+@@ -103,7 +101,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
+         message: 'Simulated checkout failed. Please try again shortly.',
+       });
+     }
+-    trackCheckout(started, true);
++    trackCheckout(started, true, reservation);
+     return json(response, 200, {
+       success: true, simulated: true, orderId,
+       message: 'Simulated checkout succeeded; no purchase was made.',
+diff --git a/app/reservations.js b/app/reservations.js
+new file mode 100644
+index 0000000..f13efed
+--- /dev/null
++++ b/app/reservations.js
+@@ -0,0 +1,45 @@
++'use strict';
++
++// The built-in reservation simulates a hold service. It places a hold for the
++// order, then waits for the service to acknowledge it. A slow acknowledgement is
++// retried once, so a hiccup does not fail the checkout.
++
++const ACK_TIMEOUT_MS = 40;
++const FAST_ACK_MS = 2;
++const SLOW_ACK_MS = 80;
++const SLOW_EVERY = 8;
++
++function createReservations() {
++  let calls = 0;
++  const holds = new Map();
++
++  async function placeHold(orderId) {
++    calls += 1;
++    holds.set(orderId, (holds.get(orderId) || 0) + 1);
++    const ackMs = calls % SLOW_EVERY === 0 ? SLOW_ACK_MS : FAST_ACK_MS;
++    await new Promise((resolve) => setTimeout(resolve, ackMs));
++  }
++
++  async function acknowledged(promise) {
++    let timer;
++    const timeout = new Promise((_, reject) => {
++      timer = setTimeout(() => reject(new Error('Hold acknowledgement timed out')), ACK_TIMEOUT_MS);
++    });
++    try {
++      return await Promise.race([promise, timeout]);
++    } finally {
++      clearTimeout(timer);
++    }
++  }
++
++  return async function reserveTickets({ orderId }) {
++    try {
++      await acknowledged(placeHold(orderId));
++    } catch {
++      await acknowledged(placeHold(orderId));
++    }
++    return { reserved: true, holds: holds.get(orderId) };
++  };
++}
++
++module.exports = { createReservations };

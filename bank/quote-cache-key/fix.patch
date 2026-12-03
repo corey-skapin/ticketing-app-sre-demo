@@ -1,0 +1,19 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index 15d9974..88a70ef 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -11,10 +11,11 @@ function createReservations() {
+   const quotes = new Map();
+ 
+   function quote(tier, seats) {
+-    if (!quotes.has(tier)) {
+-      quotes.set(tier, { tier, seats, totalCents: PRICES_CENTS[tier] * seats });
++    const key = `${tier}:${seats}`;
++    if (!quotes.has(key)) {
++      quotes.set(key, { tier, seats, totalCents: PRICES_CENTS[tier] * seats });
+     }
+-    return quotes.get(tier);
++    return quotes.get(key);
+   }
+ 
+   return async function reserveTickets({ orderId }) {

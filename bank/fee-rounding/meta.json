@@ -1,0 +1,41 @@
+{
+  "id": "fee-rounding",
+  "title": "Booking fee rounds differently per ticket and per order",
+  "base": "v1.2.0",
+  "difficulty": { "level": 4, "label": "hard" },
+  "symptom": "About 1 checkout in 16 fails with HTTP 500 and a booking fee reconciliation message. The failing orders are never the single-ticket ones.",
+  "intermittent": {
+    "trigger": "The booking fee is rounded per ticket for display and on the whole order for the charge. The two differ by a cent for some baskets, such as three tickets at 65.00, and a reconciliation check then rejects the order. With the simulated baskets that is the 10th checkout of every 16.",
+    "ratePerRequest": 0.0625,
+    "firstOccurrence": "the 10th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions with the message 'Booking fee does not reconcile for order <id>: shown 684, charged 683'",
+      "The two amounts differ by one or two cents, and the failures repeat every 16 requests",
+      "Failed requests only on this release; the previous release has none"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage startswith 'Booking fee' | summarize count() by outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 13,
+    "contains": "const orderFee = (subtotalCents) => Math.round(subtotalCents * FEE_RATE);",
+    "relatedLines": [12, 22]
+  },
+  "release": { "commitMessage": "Add a booking fee to reservations" },
+  "tests": {
+    "file": "fee-rounding.test.js",
+    "failOnFault": [
+      "the tenth checkout, three tickets at 65.00, reconciles its booking fee",
+      "a full cycle of 16 baskets reconciles every booking fee"
+    ],
+    "passOnFault": [
+      "the first nine checkouts succeed"
+    ]
+  }
+}
