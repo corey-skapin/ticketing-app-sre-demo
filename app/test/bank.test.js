@@ -10,8 +10,11 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } = require('node:fs');
+const { execFileSync, spawnSync } = require('node:child_process');
+const {
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
+  writeFileSync,
+} = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -135,7 +138,7 @@ test('publish, reveal, publish-fix and compare work against a local remote', { s
   gitOut(['clone', '--quiet', remote, fixClone]);
   gitOut(['checkout', '--quiet', 'bank-run/1'], fixClone);
   execFileSync('git', ['-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn', '-'], {
-    cwd: fixClone, input: readFileSync(join(entry.dir, 'fix.patch'), 'utf8').replace(/\r\n/g, '\n'),
+    cwd: fixClone, input: readFileSync(join(entry.dir, 'fix.patch'), 'utf8').replace(/\r\n/g, "\n"),
   });
   mkdirSync(join(fixClone, 'app', 'test', 'regression'), { recursive: true });
   copyFileSync(join(entry.dir, 'tests', entry.meta.tests.file),
@@ -162,4 +165,114 @@ test('publish, reveal, publish-fix and compare work against a local remote', { s
   assert.equal(fromBranch.ok, true, JSON.stringify(fromBranch));
   assert.deepEqual(fromBranch.fix.failed, []);
   assert.ok(fromBranch.bad.failed.length > 0);
+});
+
+const bare = (dir, args) => gitOut(['--git-dir', dir, ...args]);
+const GIT_IDENTITY = { GIT_AUTHOR_NAME: 'Bank Test', GIT_AUTHOR_EMAIL: 'bank-test@example.test' };
+
+test('release tags a mainline version in one command, and never moves a tag', { skip }, async (t) => {
+  const { release } = await bank();
+  Object.assign(process.env, GIT_IDENTITY);
+  const work = mkdtempSync(join(tmpdir(), 'bank-release-'));
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
+  const remote = join(work, 'remote.git');
+  gitOut(['init', '--quiet', '--bare', remote]);
+  // A main that reports 7.7.7, so no version here can collide with a real tag in this clone.
+  const source = join(work, 'source');
+  gitOut(['clone', '--quiet', repoRoot, source]);
+  const pkgFile = join(source, 'app', 'package.json');
+  const pkgText = readFileSync(pkgFile, 'utf8');
+  writeFileSync(pkgFile, pkgText.replace(/"version": "[^"]+"/, '"version": "7.7.7"'));
+  gitOut(['-c', 'user.name=Bank Test', '-c', 'user.email=bank-test@example.test', 'commit', '--quiet', '-am', 'Seven'], source);
+  gitOut(['push', '--quiet', remote, 'HEAD:refs/heads/main'], source);
+  const headCommit = gitOut(['rev-parse', 'HEAD'], source);
+  const [major, minor, patch] = [7, 7, 7];
+  const current = '7.7.7';
+  const next = `${major}.${minor}.${patch + 1}`;
+
+  const dry = await release({ version: next, remote, dryRun: true });
+  assert.equal(bare(remote, ['tag', '--list']), '', 'a dry run pushes nothing');
+  assert.equal(dry.tag, `v${next}`);
+  assert.equal(dry.bumped, true);
+
+  const result = await release({ version: next, remote, out: join(work, 'out') });
+  assert.equal(result.tag, `v${next}`);
+  assert.equal(bare(remote, ['rev-parse', `v${next}^{commit}`]), result.commit);
+  assert.equal(bare(remote, ['rev-parse', `${result.commit}~1`]), headCommit, 'one commit on the head of main');
+  assert.equal(bare(remote, ['rev-parse', 'main']), headCommit, 'the branch is not pushed');
+  assert.equal(JSON.parse(bare(remote, ['show', `v${next}:app/package.json`])).version, next);
+  assert.equal(bare(remote, ['log', '-1', '--format=%s', `v${next}`]), `Release ${next}`);
+  assert.equal(result.files.length, 6);
+  assert.ok(existsSync(join(work, 'out', `ticketing-app-v${next}.zip`)));
+
+  await assert.rejects(release({ version: next, remote }), /already exists/);
+  await assert.rejects(release({ version: `${major}.${minor}.${patch}x`, remote }), /x\.y\.z/);
+  await assert.rejects(release({ version: `2.${minor}.0`, remote }), /bank lane/);
+  if (patch > 0) await assert.rejects(release({ version: `${major}.${minor}.${patch - 1}`, remote }), /newer than/);
+
+  // A version main already reports needs no commit: the head of main is tagged as it is.
+  const same = await release({ version: current, remote });
+  assert.equal(same.bumped, false);
+  assert.equal(bare(remote, ['rev-parse', `v${current}^{commit}`]), headCommit);
+});
+
+test('every remote command works from a real clone whose origin is a URL or path', { skip }, async (t) => {
+  const { reveal, loadBank } = await bank();
+  const work = mkdtempSync(join(tmpdir(), 'bank-clone-'));
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
+  const remote = join(work, 'remote.git');
+  const stateDir = join(work, 'state');
+  const clone = join(work, 'clone');
+  gitOut(['init', '--quiet', '--bare', remote]);
+  // A real clone: its own origin is the remote, and it holds the tags but none of the bank runs.
+  gitOut(['clone', '--quiet', repoRoot, clone]);
+  gitOut(['remote', 'set-url', 'origin', remote], clone);
+  // Run the script and bank under test, which may be newer than the committed ones.
+  cpSync(join(repoRoot, 'bank'), join(clone, 'bank'), { recursive: true });
+  cpSync(join(repoRoot, 'app', 'scripts'), join(clone, 'app', 'scripts'), { recursive: true });
+  cpSync(join(repoRoot, 'app', 'test', 'regression'), join(clone, 'app', 'test', 'regression'), { recursive: true });
+  symlinkSync(join(repoRoot, 'app', 'node_modules'), join(clone, 'app', 'node_modules'), 'junction');
+
+  const env = { ...process.env, ...GIT_IDENTITY, TICKETING_BANK_STATE: stateDir };
+  const cli = (...args) => spawnSync(process.execPath, [join(clone, 'app', 'scripts', 'bank.mjs'), ...args],
+    { cwd: clone, env, encoding: 'utf8' });
+
+  const published = cli('publish', '--remote', 'origin', '--seed', 'clone-seed', '--json');
+  assert.equal(published.status, 0, published.stderr);
+  const result = JSON.parse(published.stdout);
+  assert.equal(result.remote, remote, 'the name origin is resolved to the URL or path it points to');
+  assert.equal(bare(remote, ['rev-parse', 'v2.1.0^{commit}']), result.commit, 'pushed to the real origin');
+  assert.equal(gitOut(['tag', '--list', 'v2.*'], clone), '', 'nothing lands in the clone itself');
+  assert.equal(gitOut(['branch', '--list', 'bank-run/*'], clone), '');
+
+  const entry = loadBank().find((candidate) => candidate.id === reveal({ run: 1, stateDir }).id);
+  const fixClone = join(work, 'fix');
+  gitOut(['clone', '--quiet', remote, fixClone]);
+  gitOut(['checkout', '--quiet', 'bank-run/1'], fixClone);
+  execFileSync('git', ['-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn', '-'], {
+    cwd: fixClone, input: readFileSync(join(entry.dir, 'fix.patch'), 'utf8').replace(/\r\n/g, '\n'),
+  });
+  mkdirSync(join(fixClone, 'app', 'test', 'regression'), { recursive: true });
+  copyFileSync(join(entry.dir, 'tests', entry.meta.tests.file),
+    join(fixClone, 'app', 'test', 'regression', entry.meta.tests.file));
+  gitOut(['add', '-A'], fixClone);
+  gitOut(['-c', 'user.name=Bank Test', '-c', 'user.email=bank-test@example.test', 'commit', '--quiet', '-m', 'Fix'], fixClone);
+  gitOut(['push', '--quiet', 'origin', 'bank-run/1'], fixClone);
+
+  const proof = cli('compare', '--bad', 'v2.1.0', '--fix', 'bank-run/1', '--tests-from', 'fix',
+    '--remote', 'origin', '--json');
+  assert.equal(proof.status, 0, proof.stdout + proof.stderr);
+  const parsed = JSON.parse(proof.stdout);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.bad.status, 'failed');
+  assert.equal(parsed.fix.status, 'passed');
+
+  const fix = cli('publish-fix', '--run', '1', '--remote', 'origin', '--json');
+  assert.equal(fix.status, 0, fix.stderr);
+  assert.equal(bare(remote, ['rev-parse', 'v2.1.1^{commit}']), JSON.parse(fix.stdout).commit);
+  assert.equal(gitOut(['tag', '--list', 'v2.*'], clone), '', 'still nothing in the clone');
+
+  // Giving the same URL or path directly works too.
+  const direct = cli('compare', '--bad', 'v2.1.0', '--fix', 'v2.1.1', '--tests-from', 'fix', '--remote', remote, '--json');
+  assert.equal(direct.status, 0, direct.stdout + direct.stderr);
 });

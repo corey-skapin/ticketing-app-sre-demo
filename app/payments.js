@@ -3,9 +3,10 @@
 async function authorizePayment({ env, orderId, amountCents, fetchImpl = fetch }) {
   const gatewayUrl = env.PAYMENT_GATEWAY_URL;
   if (!gatewayUrl) {
-    // Off by default: lets a deployment without a gateway authorise locally, with no network.
-    if (env.PAYMENT_GATEWAY_SIMULATE === 'true') return { authorized: true, simulated: true };
-    throw new Error('PAYMENT_GATEWAY_URL is not configured');
+    // Since v1.4.0 an unset gateway means the simulated authorisation, so the default
+    // checkout is healthy. v1.3.0 threw here; PAYMENT_GATEWAY_REQUIRED=true restores that.
+    if (env.PAYMENT_GATEWAY_REQUIRED === 'true') throw new Error('PAYMENT_GATEWAY_URL is not configured');
+    return { authorized: true, simulated: true };
   }
   const response = await fetchImpl(new URL('/v1/authorize', gatewayUrl), {
     method: 'POST',
