@@ -5,7 +5,7 @@
 //
 //   node scripts/bank.mjs <command> [options]     (run from app/)
 //
-// Commands: list, verify, build, publish, reveal, publish-fix, compare, url.
+// Commands: list, verify, build, publish, reveal, publish-fix, release, compare, url.
 // docs/scenario-lanes.md describes every command.
 
 import { execFileSync, spawn } from 'node:child_process';
@@ -337,9 +337,22 @@ function writeRun(stateDir, state) {
   writeFileSync(join(stateDir, `run-${state.run}.json`), `${JSON.stringify(state, null, 2)}\n`);
 }
 
-function resolveRemote(remote) {
-  const target = remote || git(['remote', 'get-url', 'origin']);
-  return existsSync(resolve(target)) ? resolve(target) : target;
+// Work happens in temporary clones whose own "origin" is this clone, so a remote given by
+// name (or defaulted to origin) must be turned into the URL or path it points to here.
+export function resolveRemote(remote) {
+  const given = remote || 'origin';
+  if (/^[\w.-]+$/.test(given)) {
+    let url;
+    try {
+      url = git(['remote', 'get-url', given]);
+    } catch {
+      url = undefined;
+    }
+    if (url) return existsSync(resolve(repoRoot, url)) ? resolve(repoRoot, url) : url;
+  }
+  if (existsSync(resolve(given))) return resolve(given);
+  if (!remote) throw new BankError('This clone has no origin remote. Pass --remote <url-or-path>.');
+  return given;
 }
 
 export function nextRun(remote, stateDir) {
@@ -450,6 +463,60 @@ export async function publishFix({ run, remote, stateDir, dryRun = false } = {})
     git(['tag', tag], { cwd: clone });
     git(['push', '--quiet', target, `refs/heads/${branch}:refs/heads/${branch}`, `refs/tags/${tag}:refs/tags/${tag}`],
       { cwd: clone });
+    return result;
+  });
+}
+
+const compareVersions = (a, b) => {
+  const [x, y] = [a, b].map((text) => text.split('.').map(Number));
+  return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
+};
+
+// Tags a mainline release in one step, for the rollback lane: takes the head of a branch
+// (main by default), bumps app/package.json when it does not already report the version,
+// checks that the package builds, tags the result and pushes the tag only. The branch is
+// never pushed, and an existing tag is never moved. The release workflow publishes the zip.
+export async function release({ version, ref = 'main', remote, out, dryRun = false } = {}) {
+  if (!/^\d+\.\d+\.\d+$/.test(version || '')) throw new BankError('Give --version as x.y.z, for example 1.3.1.');
+  if (Number(version.split('.')[0]) === BLIND_MAJOR) {
+    throw new BankError(`Major version ${BLIND_MAJOR} is the bank lane; use publish and publish-fix for it.`);
+  }
+  const target = resolveRemote(remote);
+  const tag = `v${version}`;
+  const author = identity();
+  const taken = git(['ls-remote', '--tags', target, `refs/tags/${tag}`]) || git(['tag', '--list', tag]);
+  if (taken) throw new BankError(`The tag ${tag} already exists. Tags are never moved; choose the next version.`);
+
+  return withTempDir('bank-release-', async (work) => {
+    const clone = cloneForWork(join(work, 'repo'));
+    git(['fetch', '--quiet', target, `+${ref}:refs/bankrelease/source`], { cwd: clone });
+    git(['checkout', '-q', '--detach', 'refs/bankrelease/source'], { cwd: clone });
+    const current = JSON.parse(readFileSync(join(clone, 'app', 'package.json'), 'utf8')).version;
+    if (compareVersions(version, current) < 0) {
+      throw new BankError(`${ref} already reports ${current}, which is newer than ${version}.`);
+    }
+    if (current !== version) {
+      bumpVersion(clone, version);
+      git(['add', '-A'], { cwd: clone });
+      git([...author, 'commit', '-q', '-m', `Release ${version}`], { cwd: clone });
+    }
+    const commit = git(['rev-parse', 'HEAD'], { cwd: clone });
+    linkModules(clone);
+    const zip = await buildZip(clone, { releaseSha: commit.slice(0, 7) });
+    if (JSON.stringify(zip.files) !== JSON.stringify(DEFAULT_ZIP_FILES)) {
+      throw new BankError(`The package holds ${JSON.stringify(zip.files)}, expected ${JSON.stringify(DEFAULT_ZIP_FILES)}.`);
+    }
+    if (out) {
+      mkdirSync(resolve(out), { recursive: true });
+      writeFileSync(join(resolve(out), `ticketing-app-${tag}.zip`), zip.bytes);
+    }
+    const result = {
+      version, tag, ref, commit, remote: target, bumped: current !== version,
+      zipUrl: zipUrlFor(target, tag), zipSha256: zip.sha256, files: zip.files, dryRun,
+    };
+    if (dryRun) return result;
+    git(['tag', tag], { cwd: clone });
+    git(['push', '--quiet', target, `refs/tags/${tag}:refs/tags/${tag}`], { cwd: clone });
     return result;
   });
 }
@@ -585,6 +652,16 @@ async function main(argv) {
       emit(args, result, (r) => `run ${r.run}${r.dryRun ? ' (dry run, nothing pushed)' : ''}\ntag ${r.tag}\nbranch ${r.branch}\ncommit ${r.commit}\nzip ${r.zipUrl || '(no GitHub URL for this remote)'}`);
       return 0;
     }
+    case 'release': {
+      const result = await release({ version: args.version, ref: args.ref, remote: args.remote,
+        out: args.out, dryRun: Boolean(args['dry-run']) });
+      emit(args, result, (r) => [
+        `version ${r.version}${r.dryRun ? ' (dry run, nothing pushed)' : ''}`,
+        `tag ${r.tag}`, `from ${r.ref}${r.bumped ? ' with the version bumped' : ''}`, `commit ${r.commit}`,
+        `zip ${r.zipUrl || '(no GitHub URL for this remote)'}`, `local build sha256 ${r.zipSha256}`,
+      ].join('\n'));
+      return 0;
+    }
     case 'reveal': {
       const result = reveal({ run: runNumber, stateDir: args['state-dir'] });
       emit(args, result, (r) => [
@@ -613,7 +690,7 @@ async function main(argv) {
       return 0;
     }
     default:
-      console.error('Usage: node scripts/bank.mjs <list|verify|build|publish|reveal|publish-fix|compare|url> [options]');
+      console.error('Usage: node scripts/bank.mjs <list|verify|build|publish|reveal|publish-fix|release|compare|url> [options]');
       return 2;
   }
 }

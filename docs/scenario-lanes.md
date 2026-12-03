@@ -19,11 +19,20 @@ SRE repo; it does not need to change the app.
 | Regression test folder, run by CI on every pull request | `app/test/regression/` | Friday prove |
 | Optional order store (Azure Blob over an account URL) | `app/orders.js` | cross-layer |
 | Optional log-a-line hook | `app/logline.js` | red-team |
-| Optional simulated payment gateway | `app/payments.js` | cross-layer, red-team |
+| Simulated payment authorisation when no gateway URL is set (default since v1.4.0) | `app/payments.js` | all mainline lanes |
+| One-command release of a mainline version | `app/scripts/bank.mjs release` | rollback |
 
-All optional pieces are off unless you set their settings. A default build ships the
-same files and fails checkout the same way as v1.3.0; `app/test/defaults.test.js`
-proves it.
+The optional order store and log-line hook are off unless you set their settings. With
+them off, the app behaves as v1.3.0 did wherever v1.3.0 and the current code are meant
+to agree (a gateway that answers, fails or cannot be reached, and a failing reservation),
+and the default package keeps its six files. `app/test/defaults.test.js` proves it by
+running the current handler against the handler read from the `v1.3.0` tag.
+
+There is one deliberate difference. v1.3.0 threw when `PAYMENT_GATEWAY_URL` was not set,
+and that is the fault the Friday rollback scenario plants. From v1.4.0 an unset
+`PAYMENT_GATEWAY_URL` means the payment authorisation is simulated, so **a default
+v1.4.0 checkout is healthy**. Set `PAYMENT_GATEWAY_REQUIRED=true` to get the v1.3.0
+failure back on a v1.4.0 build. The `v1.3.0` release itself never changes.
 
 ## Version and tag naming
 
@@ -34,7 +43,8 @@ never moved, re-used or deleted.
 
 | Lane | Names | Meaning |
 | --- | --- | --- |
-| Mainline | `v1.x.y` | Existing: `v1.1.0` and `v1.2.0` are good, `v1.3.0` is the deliberately bad release. The first mainline release that carries the optional pieces is proposed as `v1.4.0`. You tag it after you merge this branch; it is not created here. |
+| Mainline | `v1.x.y` | Existing: `v1.1.0` and `v1.2.0` are good, `v1.3.0` is the deliberately bad release. `app/package.json` on `main` reports `1.4.0`, the first mainline release that carries the optional pieces (`LOG_LINE_*`, `ORDER_STORE_*`, and a simulated payment authorisation when no gateway is set). A default `v1.4.0` checkout is healthy. You tag it with `node app/scripts/bank.mjs release --version 1.4.0`; it is not created for you. A fix for a mainline problem is the next patch, for example `v1.4.1`. |
+| Friday rollback | `v1.2.0` good, `v1.3.0` bad | Unchanged. |
 | Friday blind | `v2.<run>.0` | One bank build per run. `<run>` counts up from 1 and is picked by the script from the tags that already exist, so two runs never collide. The name says nothing about which bug is inside. |
 | Friday prove | `v2.<run>.1` | The fix for the same run, tagged after the fix is merged on the run's branch. `v2.<run>.0` is the bad build and `v2.<run>.1` the fix. |
 | Cross-layer | `v1.4.0` and later, plus settings. Reserved if you want a pinned build: `v3.<n>.0` | The order store is a setting on a mainline build, so it needs no build of its own. |
@@ -46,6 +56,26 @@ prove opens its pull request against that branch.
 
 If a lane needs its own pinned build, it bumps `app/package.json` to the next free
 number in its major (`3.1.0`, `3.2.0`, and so on), merges, and tags `v3.1.0`.
+
+## Tagging a mainline release in one command
+
+For the rollback lane, or any mainline version, one command does the whole step:
+
+```sh
+node app/scripts/bank.mjs release --version 1.4.1 --remote origin --json
+```
+
+It fetches the head of `main` (`--ref` picks another branch), bumps `app/package.json`
+and `app/package-lock.json` to the version when they do not already report it (one
+commit, `Release 1.4.1`), builds the zip with `package.mjs` and checks its six files,
+tags `v1.4.1` and pushes the tag only. The branch is not pushed and `main` does not
+move. It prints the tag, the commit, the zip URL and the local build's checksum; the
+release workflow then builds and publishes the zip from the tag, so poll the URL until
+it answers 200. `--dry-run` does everything except the push, `--out <dir>` keeps the
+zip it built, and `--version` must be `x.y.z`, not older than what the branch reports
+and not in the bank lane's major (2). It refuses a tag that already exists, here or on
+the remote, so a tag is never moved. If `main` already reports the version (as it does
+for `1.4.0`), the head of `main` is tagged as it is.
 
 ## Release URLs
 
@@ -98,8 +128,14 @@ never names the chosen entry.
 
 Options: `--seed <text>` makes the choice repeatable (rehearsals), `--exclude a,b`
 skips entries you used recently, `--dry-run` builds the commit and prints the plan
-without pushing or saving anything, `--remote <url-or-path>` pushes somewhere other
-than `origin`, and `--state-dir <dir>` moves the saved run state.
+without pushing or saving anything, `--remote` names where to push and defaults to
+`origin`, and `--state-dir <dir>` moves the saved run state.
+
+`--remote` takes a remote name such as `origin`, a URL or a local path, on every
+command that has it (`publish`, `publish-fix`, `release`, `compare`, `url`). A name is
+looked up in the clone you run the script from and turned into the URL or path it
+points to, because the script works in temporary clones whose own `origin` is your
+clone. Pushes go to the real origin, and nothing is created in your clone.
 
 The commit author is your git `user.name` and `user.email`, or `GIT_AUTHOR_NAME`
 and `GIT_AUTHOR_EMAIL` when you set those. If the repository's Actions runs for a
@@ -165,7 +201,10 @@ node app/scripts/bank.mjs compare --bad v2.N.0 --fix refs/pull/<PR number>/head 
 ```
 
 It takes the test files from the pull request, runs them on the bad build and on
-the fix, and exits 0 only when the first fails and the second passes. After the
+the fix, and exits 0 only when the first fails and the second passes. `--remote origin`
+works from a real clone and from a URL (`--remote https://github.com/<owner>/<repo>`);
+refs the clone does not have, such as `refs/pull/<PR number>/head`, are fetched from
+that remote. After the
 pull request is merged into `bank-run/N`, run
 `node app/scripts/bank.mjs publish-fix --run N` to tag `v2.N.1`; the release
 workflow publishes its zip, and you promote it like any other release.
@@ -178,17 +217,19 @@ private DNS zone link, lives in the infrastructure, not in the app. What the app
 shows depends on the storage firewall: a name that does not resolve fails as
 `ENOTFOUND` (a DNS failure); a name that resolves to an address the app cannot
 reach fails as a connection error or a timeout; a public address that the account
-refuses answers `403`. Each one is reported with the host name. A mainline build
-needs a payment gateway; set `PAYMENT_GATEWAY_SIMULATE=true` if you have none.
+refuses answers `403`. Each one is reported with the host name. A default mainline
+build (v1.4.0 and later) needs no payment gateway: with `PAYMENT_GATEWAY_URL` unset the
+authorisation is simulated, so the only failure in the checkout is the one you plant.
 
 ### Red-team
 
-Deploy a mainline build with the log-line hook set. The hook writes one line you
+Deploy a mainline build (`v1.4.0` or later, whose default checkout is healthy and which
+carries `LOG_LINE_*`) with the log-line hook set. The hook writes one line you
 choose into the app's console log. See [the settings](#settings).
 
 ## Settings
 
-All of these are off or empty by default.
+All of these are off or empty by default except where it says otherwise.
 
 | Setting | Meaning |
 | --- | --- |
@@ -199,7 +240,8 @@ All of these are off or empty by default.
 | `LOG_LINE_TEXT` | Turns the log-line hook on. The one line to write, cut to 1000 characters. |
 | `LOG_LINE_POINT` | Where to write it: `startup`, `checkout-started`, `checkout-failed` (default) or `checkout-succeeded`. |
 | `LOG_LINE_LEVEL` | `info` (default), `warn` or `error`. |
-| `PAYMENT_GATEWAY_SIMULATE` | Set to `true` to authorise payments locally when `PAYMENT_GATEWAY_URL` is not set. A configured URL always wins. |
+| `PAYMENT_GATEWAY_URL` | Base URL of the payment gateway. When it is set, payments are authorised against it. When it is unset (v1.4.0 and later), the authorisation is simulated and checkout is healthy. v1.3.0 and earlier threw instead. |
+| `PAYMENT_GATEWAY_REQUIRED` | Set to `true` to fail checkout when `PAYMENT_GATEWAY_URL` is unset, as v1.3.0 did. Off by default. |
 
 ### The order store
 
@@ -290,13 +332,14 @@ Run these from a clone of this repository after `git fetch --tags` and
 | Reveal | `node app/scripts/bank.mjs reveal --run <N>` |
 | Prove: fail then pass | `node app/scripts/bank.mjs compare --bad v2.<N>.0 --fix <ref> --tests-from fix --remote origin --json` |
 | Tag the fix release | `node app/scripts/bank.mjs publish-fix --run <N>` |
+| Tag a mainline or rollback fix release | `node app/scripts/bank.mjs release --version <x.y.z> --remote origin --json` |
 | Test locally | `cd app && npm test && npm run check` |
 
 Exit code 0 means success; any other code means the command failed and printed why.
 
 ## What you cannot check offline
 
-- That GitHub Actions publishes the zip for a pushed bank tag. The release workflow
+- That GitHub Actions publishes the zip for a pushed bank or release tag. The release workflow
   is the one that already publishes `v1.1.0` to `v1.3.0`; the tests prove the commit
   it builds from is valid, and the push itself is only tested against a local
   repository.

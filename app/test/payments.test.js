@@ -32,10 +32,10 @@ test('authorizePayment throws with the status when the gateway does not answer 2
   });
 });
 
-test('authorizePayment throws when the gateway URL is missing, before any request', async () => {
+test('authorizePayment throws when the gateway URL is missing and the gateway is required', async () => {
   let calls = 0;
   const fetchImpl = async () => { calls += 1; };
-  await assert.rejects(authorizePayment({ env: {}, ...order, fetchImpl }), {
+  await assert.rejects(authorizePayment({ env: { PAYMENT_GATEWAY_REQUIRED: 'true' }, ...order, fetchImpl }), {
     message: 'PAYMENT_GATEWAY_URL is not configured',
   });
   assert.equal(calls, 0);

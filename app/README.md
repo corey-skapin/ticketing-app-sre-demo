@@ -23,11 +23,11 @@ credentials or put them in browser code.
 | Variable | Meaning |
 | --- | --- |
 | `PORT` | HTTP listening port; default `8080` |
-| `PAYMENT_GATEWAY_URL` | Base URL of the payment gateway; required for checkout |
+| `PAYMENT_GATEWAY_URL` | Base URL of the payment gateway; when unset, the authorisation is simulated and checkout is healthy (v1.3.0 threw instead) |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Server-side SDK connection string; omit for local offline use |
 | `APP_VERSION` | Version to report when you run from source; default `dev`. A packaged build reports its own. |
 | `RELEASE_SHA` | Release (commit) to report when you run from source; default `dev`. A packaged build reports its own. |
-| `PAYMENT_GATEWAY_SIMULATE` | Optional, off by default. `true` authorises payments locally when `PAYMENT_GATEWAY_URL` is not set; a configured URL always wins |
+| `PAYMENT_GATEWAY_REQUIRED` | Optional, off by default. `true` fails checkout when `PAYMENT_GATEWAY_URL` is not set, as v1.3.0 did |
 | `ORDER_STORE_ACCOUNT_URL` | Optional, off by default. Blob endpoint of a storage account; turns on the order store |
 | `ORDER_STORE_CONTAINER` | Order store container; default `orders` |
 | `ORDER_STORE_SAS_TOKEN` | Optional SAS token; without it the store uses the managed identity |
@@ -81,8 +81,10 @@ succeeds; no purchase is made.
 
 The authorisation (`payments.js`) posts the `orderId` and a fixed amount to
 `/v1/authorize` under `PAYMENT_GATEWAY_URL` and gives the gateway three seconds to
-answer. A missing URL, a non-2xx answer or a timeout fails the checkout like any
-other error, and nothing is reserved. `createHandler` accepts `env` and
+answer. A non-2xx answer or a timeout fails the checkout like any
+other error, and nothing is reserved. When `PAYMENT_GATEWAY_URL` is unset the
+authorisation is simulated and makes no request (v1.3.0 threw here; set
+`PAYMENT_GATEWAY_REQUIRED=true` for that). `createHandler` accepts `env` and
 `fetchImpl` options so tests can supply their own.
 
 Each reservation gets a short `orderId`: the first eight characters of a random
