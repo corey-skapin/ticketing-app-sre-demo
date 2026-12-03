@@ -1,0 +1,41 @@
+{
+  "id": "audit-sample",
+  "title": "Audit sampling crashes on single-seat holds",
+  "base": "v1.2.0",
+  "difficulty": { "level": 2, "label": "easy" },
+  "symptom": "About 1 checkout in 20 fails with HTTP 500 while the others succeed. The failures arrive at a steady rhythm, not in bursts, and the app stays healthy.",
+  "intermittent": {
+    "trigger": "Every tenth reservation is sampled for the audit trail, and the sample fails when the hold covers a single seat. With the simulated baskets that is every 20th reservation since the app started.",
+    "ratePerRequest": 0.05,
+    "firstOccurrence": "the 20th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Failed requests named POST /checkout with outcome=failed, about 5 percent of the total",
+      "Exceptions of type TypeError: Cannot read properties of undefined (reading 'tier'), with a stack whose top frame is summarize in reservations.js",
+      "Failures spaced exactly 20 requests apart, and none on the previous release"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | summarize count() by type, outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 15,
+    "contains": "hold.pricing.tier",
+    "relatedLines": []
+  },
+  "release": { "commitMessage": "Add an audit trail for reservations" },
+  "tests": {
+    "file": "audit-sample.test.js",
+    "failOnFault": [
+      "the 20th checkout succeeds even though it is audited",
+      "no checkout in the first 60 fails and none is tracked as an exception"
+    ],
+    "passOnFault": [
+      "the first 19 checkouts succeed"
+    ]
+  }
+}

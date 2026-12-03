@@ -1,0 +1,13 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index f13efed..f51aa6b 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -15,7 +15,7 @@ function createReservations() {
+ 
+   async function placeHold(orderId) {
+     calls += 1;
+-    holds.set(orderId, (holds.get(orderId) || 0) + 1);
++    holds.set(orderId, 1); // A retry must not hold the same order twice.
+     const ackMs = calls % SLOW_EVERY === 0 ? SLOW_ACK_MS : FAST_ACK_MS;
+     await new Promise((resolve) => setTimeout(resolve, ackMs));
+   }

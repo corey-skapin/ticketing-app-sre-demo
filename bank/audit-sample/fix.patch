@@ -1,0 +1,13 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index 1076626..20032c9 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -12,7 +12,7 @@ function createReservations() {
+   const audit = [];
+ 
+   function summarize(hold) {
+-    return `${hold.orderId} ${hold.seats} seat(s) ${hold.pricing.tier}`;
++    return `${hold.orderId} ${hold.seats} seat(s) ${hold.pricing?.tier ?? 'single'}`;
+   }
+ 
+   return async function reserveTickets({ orderId }) {
