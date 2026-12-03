@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  # No branch filter: this runs for every pull request, including Copilot's branches
+  # and the bank-run/* branches that the Friday prove scenario opens pull requests against.
   pull_request:
 
 permissions:
@@ -13,6 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          # The bug bank tests build on the last good release tag, so they need the history.
+          fetch-depth: 0
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -23,6 +28,9 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Test
         working-directory: app
+        env:
+          REQUIRE_BANK_BASE: '1'
+        # Runs every test under app/test, including app/test/regression.
         run: npm test
       - name: Check
         working-directory: app

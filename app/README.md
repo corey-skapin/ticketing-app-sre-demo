@@ -27,6 +27,14 @@ credentials or put them in browser code.
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Server-side SDK connection string; omit for local offline use |
 | `APP_VERSION` | Version to report when you run from source; default `dev`. A packaged build reports its own. |
 | `RELEASE_SHA` | Release (commit) to report when you run from source; default `dev`. A packaged build reports its own. |
+| `PAYMENT_GATEWAY_SIMULATE` | Optional, off by default. `true` authorises payments locally when `PAYMENT_GATEWAY_URL` is not set; a configured URL always wins |
+| `ORDER_STORE_ACCOUNT_URL` | Optional, off by default. Blob endpoint of a storage account; turns on the order store |
+| `ORDER_STORE_CONTAINER` | Order store container; default `orders` |
+| `ORDER_STORE_SAS_TOKEN` | Optional SAS token; without it the store uses the managed identity |
+| `ORDER_STORE_CLIENT_ID` | Optional client ID of a user-assigned managed identity |
+| `LOG_LINE_TEXT` | Optional, off by default. The one test line to write to the console log |
+| `LOG_LINE_POINT` | `startup`, `checkout-started`, `checkout-failed` (default) or `checkout-succeeded` |
+| `LOG_LINE_LEVEL` | `info` (default), `warn` or `error` |
 
 ## Release
 
@@ -86,6 +94,46 @@ error details. The failure is tracked as an exception (message and stack) and as
 a request with `resultCode` `500` and `outcome` `failed`, and the app writes one
 `checkout-failed` JSON line to the console with the release and the error
 message, never the stack. Health stays available.
+
+## Optional order store
+
+Off by default; a release without `ORDER_STORE_ACCOUNT_URL` behaves exactly as before.
+When you set it, a successful reservation is followed by
+`PUT <account>/<container>/<orderId>.json` (`orders.js`, plain `fetch`, no storage SDK).
+Authentication is the SAS token if you set one, otherwise the App Service managed
+identity (`IDENTITY_ENDPOINT` and `IDENTITY_HEADER`, which App Service sets), which
+needs the Storage Blob Data Contributor role. The call has a five second timeout.
+
+A failure fails the checkout like any other error and names the host and the cause:
+`Order store unreachable: DNS lookup for <host> failed (ENOTFOUND)`, a connection
+error such as `ECONNREFUSED`, a timeout, or `Order store returned 403 for <host>`.
+The exception carries the properties `dependency=order-store`, `failureKind`,
+`target` and `errorCode`; a `PUT order-store` dependency is tracked with the host as
+its target; and the `checkout-failed` console line carries the same message. Tests
+use a fetch double, so they need no network. `createHandler` accepts an `orderStore`
+option so tests can replace the store.
+
+## Optional log-a-line hook
+
+Off by default. When you set `LOG_LINE_TEXT`, the app writes that one line to its
+console log at `LOG_LINE_POINT` (`logline.js`), as
+`{"event":"configured-log-line","release":"...","point":"...","testData":true,"message":"..."}`.
+The line is test data you supply: it is never read from a request, nothing in the
+app acts on it, and it never goes to telemetry. It appears in the App Service log
+stream and in `AppServiceConsoleLogs` when diagnostics are on, not in Application
+Insights (console collection is off). At `checkout-failed` it follows the app's own
+`checkout-failed` line. An invalid point or level writes one `log-line-misconfigured`
+warning.
+
+## Bug bank and regression tests
+
+`../bank/` holds subtle, intermittent regressions as patches against `v1.2.0`, with
+the tests that fail on the fault and pass on the fix. `scripts/bank.mjs` verifies
+entries, builds their zips with `package.mjs` and publishes a randomly chosen one
+without showing which; `test/bank.test.js` runs those checks on every `npm test`.
+Put a regression test for an incident in `test/regression/` (see its README);
+`npm test` runs it, so CI runs it on every pull request. The scenario lanes page,
+[../docs/scenario-lanes.md](../docs/scenario-lanes.md), has the commands.
 
 ## Routes and telemetry
 

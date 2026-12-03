@@ -29,7 +29,9 @@ npm test
 npm run check
 ```
 
-The tests run offline.
+The tests run offline. `npm test` also runs the bug bank checks, which build on the
+`v1.2.0` tag: in a shallow clone run `git fetch --tags --unshallow` first, or they
+skip.
 
 ## Package it
 
@@ -55,6 +57,18 @@ You configure the app with environment variables.
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Optional. Sends telemetry to Application Insights when set. |
 | `APP_VERSION` | Optional. The version the app reports when you run it from source. Defaults to `dev`. A packaged build reports its own. |
 | `RELEASE_SHA` | Optional. The release (commit) the app reports when you run it from source. Defaults to `dev`. A packaged build reports its own. |
+| `PAYMENT_GATEWAY_SIMULATE` | Optional, off by default. Set to `true` to authorise payments locally when `PAYMENT_GATEWAY_URL` is not set. |
+| `ORDER_STORE_ACCOUNT_URL` | Optional, off by default. Blob endpoint of a storage account; turns on the order store. See [docs/scenario-lanes.md](docs/scenario-lanes.md#settings). |
+| `ORDER_STORE_CONTAINER`, `ORDER_STORE_SAS_TOKEN`, `ORDER_STORE_CLIENT_ID` | Optional order store settings: the container (default `orders`), a SAS token, and a user-assigned identity. |
+| `LOG_LINE_TEXT`, `LOG_LINE_POINT`, `LOG_LINE_LEVEL` | Optional, off by default. Write one configured test line to the console log. |
+
+## Scenario lanes and the bug bank
+
+Several demo scenarios share this repository. [docs/scenario-lanes.md](docs/scenario-lanes.md)
+describes how releases are named so they never collide, the bug bank under `bank/`
+(subtle regressions with the tests that prove them), how a script publishes a bank
+build, and the commands the SRE repo calls. Incident regression tests go in
+`app/test/regression/`; `npm test` runs them on every pull request.
 
 ## Releases and rollback
 
