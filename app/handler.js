@@ -5,6 +5,7 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const { performance } = require('node:perf_hooks');
 const defaultRelease = require('./release');
+const { createReservations } = require('./reservations');
 
 const assets = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -23,12 +24,7 @@ function createOrderId() {
   return crypto.randomUUID().slice(0, 8).toUpperCase();
 }
 
-// There is no inventory service behind the page, so a reservation always succeeds.
-async function defaultReserveTickets() {
-  return { reserved: true };
-}
-
-function createHandler({ telemetry, reserveTickets = defaultReserveTickets, release = defaultRelease } = {}) {
+function createHandler({ telemetry, reserveTickets = createReservations(), release = defaultRelease } = {}) {
   const releaseProperties = { releaseSha: release.sha, appVersion: release.version };
 
   function track(method, data) {
@@ -39,7 +35,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
     }
   }
 
-  function trackCheckout(started, success) {
+  function trackCheckout(started, success, reservation) {
     track('trackRequest', {
       name: 'POST /checkout',
       url: 'http://localhost/checkout', // Never trust Host/query parameters in telemetry.
@@ -50,6 +46,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
       properties: {
         simulated: 'true', outcome: success ? 'reserved' : 'failed', 'http.method': 'POST',
         ...releaseProperties,
+        ...(reservation?.holds > 1 ? { holds: String(reservation.holds) } : {}),
       },
     });
   }
@@ -85,8 +82,9 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
 
     const started = performance.now();
     const orderId = createOrderId();
+    let reservation;
     try {
-      await reserveTickets({ orderId });
+      reservation = await reserveTickets({ orderId });
     } catch (error) {
       const failure = error instanceof Error ? error : new Error(String(error));
       track('trackException', {
@@ -103,7 +101,7 @@ function createHandler({ telemetry, reserveTickets = defaultReserveTickets, rele
         message: 'Simulated checkout failed. Please try again shortly.',
       });
     }
-    trackCheckout(started, true);
+    trackCheckout(started, true, reservation);
     return json(response, 200, {
       success: true, simulated: true, orderId,
       message: 'Simulated checkout succeeded; no purchase was made.',
