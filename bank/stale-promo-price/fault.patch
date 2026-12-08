@@ -1,0 +1,73 @@
+diff --git a/app/handler.js b/app/handler.js
+index 53041b9..694505e 100644
+--- a/app/handler.js
++++ b/app/handler.js
+@@ -5,6 +5,7 @@ const { readFileSync } = require('node:fs');
+ const { join } = require('node:path');
+ const { performance } = require('node:perf_hooks');
+ const defaultRelease = require('./release');
++const { createReservations } = require('./reservations');
+ 
+ const assets = new Map([
+   ['/', ['index.html', 'text/html; charset=utf-8']],
+@@ -23,12 +24,7 @@ function createOrderId() {
+   return crypto.randomUUID().slice(0, 8).toUpperCase();
+ }
+ 
+-// There is no inventory service behind the page, so a reservation always succeeds.
+-async function defaultReserveTickets() {
+-  return { reserved: true };
+-}
+-
+-function createHandler({ telemetry, reserveTickets = defaultReserveTickets, release = defaultRelease } = {}) {
++function createHandler({ telemetry, reserveTickets = createReservations(), release = defaultRelease } = {}) {
+   const releaseProperties = { releaseSha: release.sha, appVersion: release.version };
+ 
+   function track(method, data) {
+diff --git a/app/reservations.js b/app/reservations.js
+new file mode 100644
+index 0000000..e4ab793
+--- /dev/null
++++ b/app/reservations.js
+@@ -0,0 +1,41 @@
++'use strict';
++
++// The built-in reservation quotes each tier from a price cache. A promotion takes
++// ten percent off a tier's price for a spell, and the cache is refreshed from time
++// to time. The price on a quote must match the current price for the tier.
++
++const PRICES_CENTS = { standard: 4000, premium: 8000, vip: 12000 };
++const TIERS = Object.keys(PRICES_CENTS);
++const PROMO_EVERY = 30;
++const REFRESH_EVERY = 7;
++
++function createReservations() {
++  let count = 0;
++  let discount = 0;
++  const cache = new Map();
++
++  const currentPrice = (tier) => Math.round(PRICES_CENTS[tier] * (1 - discount));
++
++  function applyPromotion(rate) {
++    discount = rate;
++  }
++
++  function quote(tier, orderId) {
++    if (!cache.has(tier)) cache.set(tier, currentPrice(tier));
++    const cached = cache.get(tier);
++    if (cached !== currentPrice(tier)) {
++      throw new Error(`Cached quote for ${tier} is ${cached} but the current price is ${currentPrice(tier)} (order ${orderId})`);
++    }
++    return cached;
++  }
++
++  return async function reserveTickets({ orderId }) {
++    count += 1;
++    if (count % PROMO_EVERY === 0) applyPromotion(discount === 0 ? 0.1 : 0);
++    if (count % REFRESH_EVERY === 0) cache.clear();
++    const priceCents = quote(TIERS[count % TIERS.length], orderId);
++    return { reserved: true, priceCents };
++  };
++}
++
++module.exports = { createReservations };

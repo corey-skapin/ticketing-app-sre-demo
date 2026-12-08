@@ -1,0 +1,43 @@
+{
+  "id": "month-end-expiry",
+  "title": "Holds booked at the end of a month expire in the wrong month",
+  "base": "v1.2.0",
+  "difficulty": { "level": 3, "label": "medium" },
+  "symptom": "Checkouts succeed for long stretches, then a few fail in a row with HTTP 500 and a message about a hold expiry date. The failures come in short runs, weeks apart in the app's booking calendar, and then stop.",
+  "intermittent": {
+    "trigger": "The hold expires one calendar month after the booking date, computed by adding a month to the date and letting it roll over. A booking on the 29th to 31st of a month whose next month is shorter lands in the month after that. The simulated bookings advance one day per checkout from 15 January, so the first run of failures is the 15th to 17th checkouts, then the 76th, 137th, 229th and 290th, and the cycle repeats every 365 checkouts.",
+    "ratePerRequest": 0.0192,
+    "firstOccurrence": "the 15th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions with the message 'Hold for order <id> would expire on 2026-03-01, outside the month after the booking date 2026-01-29', with a stack whose top frame is reserveTickets in reservations.js and a caller holdExpiry",
+      "Every failing booking date is the 29th, 30th or 31st of a month, and the expiry date is the 1st to 3rd of the month after next",
+      "Failed requests in short runs of one to three, on this release only"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage startswith 'Hold for order' | summarize count() by outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 15,
+    "contains": "expires.setUTCMonth(expires.getUTCMonth() + 1);",
+    "relatedLines": []
+  },
+  "release": { "commitMessage": "Hold seats until the same day next month" },
+  "tests": {
+    "file": "month-end-expiry.test.js",
+    "failOnFault": [
+      "a booking at the end of a month expires on the last day of a shorter next month",
+      "a full year of checkouts all succeed",
+      "the fifteenth checkout, booked on 29 January, succeeds"
+    ],
+    "passOnFault": [
+      "a booking in the middle of a month expires on the same day of the next",
+      "the first fourteen checkouts succeed"
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index 02ca3e6..f09d3ff 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -37,9 +37,9 @@ function createReservations() {
+     available.set(tier, available.get(tier) - seats);
+     const hold = { orderId, tier, seats, placedAt: count };
+     const next = TIERS[TIERS.indexOf(tier) + 1];
+-    if (next && count % UPGRADE_EVERY === 0) hold.tier = next;
++    if (next && count % UPGRADE_EVERY === 0) hold.upgradedTo = next;
+     holds.push(hold);
+-    return { reserved: true, tier: hold.tier, seats };
++    return { reserved: true, tier: hold.upgradedTo || hold.tier, seats };
+   };
+ }
+ 

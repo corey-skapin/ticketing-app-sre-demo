@@ -39,10 +39,14 @@ function baseMissing() {
 const skip = baseMissing();
 
 test('every bank entry has valid metadata and the files a scenario needs', async () => {
-  const { loadBank, DEFAULT_BASE } = await bank();
+  const { loadBank, DEFAULT_BASE, DIFFICULTIES } = await bank();
   const entries = loadBank();
-  assert.ok(entries.length >= 3 && entries.length <= 5, 'the starter bank has 3 to 5 entries');
+  assert.ok(entries.length >= 8 && entries.length <= 12, 'the bank has 8 to 12 entries');
   assert.deepEqual(new Set(entries.map((entry) => entry.id)).size, entries.length);
+  for (const level of DIFFICULTIES) {
+    assert.ok(entries.some((entry) => entry.meta.difficulty.label === level), `the bank has a ${level} entry`);
+  }
+  assert.ok(entries.filter((entry) => entry.meta.difficulty.label === 'medium').length >= 4, 'at least four medium entries');
   for (const entry of entries) {
     assert.equal(entry.meta.base, DEFAULT_BASE, `${entry.id} builds on the last good release`);
     assert.ok(entry.reveal.split(/\n\s*\n/).length === 1, `${entry.id} reveal is one paragraph`);
@@ -77,6 +81,48 @@ test('the picker is a seeded, repeatable choice that commits to its seed', async
   const without = pick(entries, { seed: 'rehearsal-1', exclude: [first.id] });
   assert.notEqual(without.id, first.id);
   assert.ok(pick(entries).seed.length >= 32, 'a random seed is used when none is given');
+});
+
+test('the picker narrows by difficulty, composes with exclude and fails clearly', async () => {
+  const { loadBank, pick, choose, commitmentFor, DIFFICULTIES } = await bank();
+  const entries = loadBank();
+  const idsAt = (level) => entries.filter((entry) => entry.meta.difficulty.label === level).map((entry) => entry.id);
+  for (const level of DIFFICULTIES) {
+    const seen = new Set();
+    for (let i = 0; i < 300; i += 1) seen.add(pick(entries, { seed: `level-${i}`, difficulty: level }).id);
+    assert.deepEqual([...seen].sort(), idsAt(level).sort(), `${level}: only its entries, and every one of them, can be chosen`);
+  }
+
+  const first = pick(entries, { seed: 'rehearsal-2', difficulty: 'medium' });
+  assert.deepEqual(pick(entries, { seed: 'rehearsal-2', difficulty: 'medium' }), first, 'seeded and repeatable');
+  assert.equal(first.commitment, commitmentFor('rehearsal-2'));
+  assert.equal(choose(first.candidates, 'rehearsal-2'), first.id, 'a reveal can re-check the draw');
+  assert.deepEqual(first.candidates, idsAt('medium').sort());
+
+  const without = pick(entries, { seed: 'rehearsal-2', difficulty: 'medium', exclude: [first.id] });
+  assert.notEqual(without.id, first.id);
+  assert.ok(idsAt('medium').includes(without.id));
+  assert.deepEqual(pick(entries, { seed: 'rehearsal-2', exclude: [first.id] }).candidates.includes(first.id), false);
+
+  assert.throws(() => pick(entries, { difficulty: 'hard', exclude: idsAt('hard') }), /No bank entry is left at difficulty hard after --exclude/);
+  assert.throws(() => pick(entries.filter((entry) => entry.meta.difficulty.label !== 'easy'), { difficulty: 'easy' }),
+    /No bank entry is left at difficulty easy/);
+  assert.throws(() => pick(entries, { difficulty: 'impossible' }), /--difficulty as easy, medium, hard/);
+  assert.throws(() => pick(entries, { difficulty: '' }), /--difficulty/);
+});
+
+test('publish --difficulty rejects an unknown level and an empty draw', () => {
+  const run = (...args) => spawnSync(process.execPath, [join(__dirname, '..', 'scripts', 'bank.mjs'), 'publish', '--dry-run', ...args],
+    { cwd: repoRoot, encoding: 'utf8' });
+  const bad = run('--difficulty', 'impossible');
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /--difficulty as easy, medium, hard/);
+  const none = run('--difficulty', 'easy', '--exclude', 'audit-sample');
+  assert.equal(none.status, 1);
+  assert.match(none.stderr, /No bank entry is left at difficulty easy after --exclude/);
+  const missing = run('--difficulty');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /--difficulty as easy, medium, hard/);
 });
 
 test('every bank entry fails on the fault, passes on the fix and builds the default zip',
@@ -165,6 +211,28 @@ test('publish, reveal, publish-fix and compare work against a local remote', { s
   assert.equal(fromBranch.ok, true, JSON.stringify(fromBranch));
   assert.deepEqual(fromBranch.fix.failed, []);
   assert.ok(fromBranch.bad.failed.length > 0);
+});
+
+test('publish --difficulty draws from that level and still seals the choice', { skip }, async (t) => {
+  const { publish, reveal, loadBank } = await bank();
+  Object.assign(process.env, { GIT_AUTHOR_NAME: 'Bank Test', GIT_AUTHOR_EMAIL: 'bank-test@example.test' });
+  const work = mkdtempSync(join(tmpdir(), 'bank-level-'));
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
+  const remote = join(work, 'remote.git');
+  const stateDir = join(work, 'state');
+  gitOut(['init', '--quiet', '--bare', remote]);
+
+  const result = await publish({ remote, seed: 'level-seed', difficulty: 'medium', stateDir, dryRun: true });
+  assert.deepEqual(Object.keys(result).sort(),
+    ['base', 'branch', 'commit', 'commitment', 'dryRun', 'remote', 'run', 'tag', 'version', 'zipUrl']);
+  for (const entry of loadBank()) assert.equal(JSON.stringify(result).includes(entry.id), false);
+
+  await publish({ remote, seed: 'level-seed', difficulty: 'hard', stateDir });
+  assert.equal(reveal({ run: 1, stateDir }).difficulty.label, 'hard');
+  await publish({ remote, seed: 'level-seed', difficulty: 'medium', stateDir });
+  assert.equal(reveal({ run: 2, stateDir }).difficulty.label, 'medium');
+  await assert.rejects(publish({ remote, difficulty: 'impossible', stateDir }), /--difficulty/);
+  assert.equal(gitOut(['--git-dir', remote, 'tag', '--list']), 'v2.1.0\nv2.2.0', 'a refused draw pushes nothing');
 });
 
 const bare = (dir, args) => gitOut(['--git-dir', dir, ...args]);

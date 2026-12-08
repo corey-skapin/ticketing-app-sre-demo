@@ -29,6 +29,7 @@ export const DEFAULT_ZIP_FILES = [
   'server.js', 'server.js.map',
 ];
 export const BLIND_MAJOR = 2;
+export const DIFFICULTIES = ['easy', 'medium', 'hard'];
 const REGRESSION_DIR = join('app', 'test', 'regression');
 
 export class BankError extends Error {}
@@ -65,7 +66,7 @@ export function validateMeta(meta, dirName) {
   need(/^v\d+\.\d+\.\d+$/.test(meta.base || ''), 'base must be a release tag such as v1.2.0');
   need(Number.isInteger(meta.difficulty?.level) && meta.difficulty.level >= 1 && meta.difficulty.level <= 5,
     'difficulty.level must be an integer from 1 to 5');
-  need(text(meta.difficulty?.label), 'difficulty.label is required');
+  need(DIFFICULTIES.includes(meta.difficulty?.label), `difficulty.label must be ${DIFFICULTIES.join(', ')}`);
   need(text(meta.symptom), 'symptom is required');
   need(text(meta.intermittent?.trigger), 'intermittent.trigger is required');
   need(typeof meta.intermittent?.ratePerRequest === 'number'
@@ -315,8 +316,16 @@ export function choose(ids, seed) {
 
 export const commitmentFor = (seed) => sha256(`commit\n${seed}`);
 
-export function pick(entries, { seed = randomBytes(16).toString('hex'), exclude = [] } = {}) {
-  const candidates = entries.map((entry) => entry.id).filter((id) => !exclude.includes(id));
+// difficulty narrows the draw to the entries with that label before --exclude is applied.
+export function pick(entries, { seed = randomBytes(16).toString('hex'), exclude = [], difficulty } = {}) {
+  if (difficulty !== undefined && !DIFFICULTIES.includes(difficulty)) {
+    throw new BankError(`Give --difficulty as ${DIFFICULTIES.join(', ')}.`);
+  }
+  const pool = difficulty ? entries.filter((entry) => entry.meta.difficulty.label === difficulty) : entries;
+  const candidates = pool.map((entry) => entry.id).filter((id) => !exclude.includes(id));
+  if (difficulty && !candidates.length) {
+    throw new BankError(`No bank entry is left at difficulty ${difficulty}${exclude.length ? ' after --exclude' : ''}.`);
+  }
   return { id: choose(candidates, seed), seed, commitment: commitmentFor(seed), candidates: candidates.sort() };
 }
 
@@ -397,12 +406,12 @@ function cloneForWork(dir) {
 // Chooses an entry, commits its fault on top of the good release and pushes a branch
 // and a tag. The release workflow builds and publishes the zip from the tag. Nothing
 // printed or stored in the repository says which entry was chosen.
-export async function publish({ remote, seed, exclude = [], base = DEFAULT_BASE, dryRun = false, stateDir } = {}) {
+export async function publish({ remote, seed, exclude = [], difficulty, base = DEFAULT_BASE, dryRun = false, stateDir } = {}) {
+  const entries = loadBank();
+  const chosen = pick(entries, { seed, exclude, difficulty });
   const target = resolveRemote(remote);
   const dir = stateDirFor({ stateDir });
   requireRef(base);
-  const entries = loadBank();
-  const chosen = pick(entries, { seed, exclude });
   const entry = entries.find((candidate) => candidate.id === chosen.id);
   const run = nextRun(target, dir);
   const version = `${BLIND_MAJOR}.${run}.0`;
@@ -608,6 +617,8 @@ async function main(argv) {
   };
   const runNumber = args.run === undefined ? undefined : Number(args.run);
   const exclude = typeof args.exclude === 'string' ? args.exclude.split(',').filter(Boolean) : [];
+  const difficulty = typeof args.difficulty === 'string' ? args.difficulty.toLowerCase() : args.difficulty;
+  if (difficulty === true) throw new BankError(`Give --difficulty as ${DIFFICULTIES.join(', ')}.`);
 
   switch (command) {
     case 'list': {
@@ -636,7 +647,7 @@ async function main(argv) {
       return 0;
     }
     case 'publish': {
-      const result = await publish({ remote: args.remote, seed: args.seed, exclude, base: args.base,
+      const result = await publish({ remote: args.remote, seed: args.seed, exclude, difficulty, base: args.base,
         dryRun: Boolean(args['dry-run']), stateDir: args['state-dir'] });
       emit(args, result, (r) => [
         `run ${r.run}${r.dryRun ? ' (dry run, nothing pushed)' : ''}`,

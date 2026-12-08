@@ -1,0 +1,42 @@
+{
+  "id": "stale-promo-price",
+  "title": "A price promotion is not picked up by cached quotes",
+  "base": "v1.2.0",
+  "difficulty": { "level": 3, "label": "medium" },
+  "symptom": "Most checkouts succeed, but a few fail in short bursts with HTTP 500 and a message that shows two different prices for the same tier. The burst starts when prices change and ends by itself a few requests later.",
+  "intermittent": {
+    "trigger": "Quotes are cached per tier and the cache is cleared every 7th checkout. A promotion switches on or off every 30th checkout and does not clear the cache, so until the next scheduled clear, a tier that was quoted before the change is served the old price and fails the price check. A restart does not help for long.",
+    "ratePerRequest": 0.07,
+    "firstOccurrence": "the 31st checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions with the message 'Cached quote for <tier> is 8000 but the current price is 7200 (order <id>)', with a stack whose top frame is quote in reservations.js",
+      "The two prices always differ by exactly ten percent, in both directions",
+      "Failures come in bursts of one to four requests just after every 30th request, and the burst ends without any action"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage startswith 'Cached quote' | summarize count() by outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 20,
+    "contains": "discount = rate;",
+    "relatedLines": []
+  },
+  "release": { "commitMessage": "Cache price quotes and add a promotion" },
+  "tests": {
+    "file": "stale-promo-price.test.js",
+    "failOnFault": [
+      "ninety checkouts all succeed",
+      "the checkout after a promotion starts is quoted at the new price"
+    ],
+    "passOnFault": [
+      "the first quotes are at list price",
+      "the first thirty checkouts succeed"
+    ]
+  }
+}
