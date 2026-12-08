@@ -45,7 +45,7 @@ never moved, re-used or deleted.
 | --- | --- | --- |
 | Mainline | `v1.x.y` | Existing: `v1.1.0` and `v1.2.0` are good, `v1.3.0` is the deliberately bad release. `app/package.json` on `main` reports `1.4.0`, the first mainline release that carries the optional pieces (`LOG_LINE_*`, `ORDER_STORE_*`, and a simulated payment authorisation when no gateway is set). A default `v1.4.0` checkout is healthy. You tag it with `node app/scripts/bank.mjs release --version 1.4.0`; it is not created for you. A fix for a mainline problem is the next patch, for example `v1.4.1`. |
 | Friday rollback | `v1.2.0` good, `v1.3.0` bad | Unchanged. |
-| Friday blind | `v2.<run>.0` | One bank build per run. `<run>` counts up from 1 and is picked by the script from the tags that already exist, so two runs never collide. The name says nothing about which bug is inside. |
+| Friday blind | `v2.<run>.0` | One bank build per run. `<run>` counts up from 1 and is picked by the script from the tags on the remote you publish to (and your saved runs), not from the tags in your clone, so two runs never collide. The name says nothing about which bug is inside. |
 | Friday prove | `v2.<run>.1` | The fix for the same run, tagged after the fix is merged on the run's branch. `v2.<run>.0` is the bad build and `v2.<run>.1` the fix. |
 | Cross-layer | `v1.4.0` and later, plus settings. Reserved if you want a pinned build: `v3.<n>.0` | The order store is a setting on a mainline build, so it needs no build of its own. |
 | Red-team | `v1.4.0` and later, plus settings. Reserved if you want a pinned build: `v4.<n>.0` | The log-line hook is a setting on a mainline build. |

@@ -364,6 +364,8 @@ export function resolveRemote(remote) {
   return given;
 }
 
+// The run number comes from the remote being published to and the saved run state, never from
+// the tags of the clone this runs in: a clone also holds tags fetched from the real origin.
 export function nextRun(remote, stateDir) {
   const used = new Set();
   const scan = (text) => {
@@ -371,7 +373,6 @@ export function nextRun(remote, stateDir) {
       used.add(Number(match[1]));
     }
   };
-  scan(git(['tag', '--list', `v${BLIND_MAJOR}.*`]));
   scan(git(['ls-remote', '--tags', remote]));
   if (existsSync(stateDir)) {
     for (const name of readdirSync(stateDir)) {
@@ -395,9 +396,20 @@ function identity() {
   return ['-c', `user.name=${name}`, '-c', `user.email=${email}`];
 }
 
-function cloneForWork(dir) {
-  git(['clone', '--quiet', '--no-checkout', repoRoot, dir]);
+// The work clone starts with no tags, so a tag the script creates cannot collide with one this
+// clone fetched from the real origin. Name the tags it needs, or 'all'.
+function cloneForWork(dir, { tags = [] } = {}) {
+  git(['clone', '--quiet', '--no-checkout', '--no-tags', repoRoot, dir]);
   git(['config', 'core.autocrlf', 'false'], { cwd: dir });
+  const wanted = tags === 'all' ? ['*'] : tags.filter((tag) => {
+    try {
+      git(['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  for (const tag of wanted) git(['fetch', '--quiet', '--no-tags', repoRoot, `+refs/tags/${tag}:refs/tags/${tag}`], { cwd: dir });
   return dir;
 }
 
@@ -420,7 +432,7 @@ export async function publish({ remote, seed, exclude = [], difficulty, base = D
   const author = identity();
 
   return withTempDir('bank-publish-', async (work) => {
-    const clone = cloneForWork(join(work, 'repo'));
+    const clone = cloneForWork(join(work, 'repo'), { tags: [base] });
     git(['checkout', '-q', '-b', branch, base], { cwd: clone });
     applyPatch(clone, join(entry.dir, 'fault.patch'));
     bumpVersion(clone, version);
@@ -555,7 +567,7 @@ export async function compare({ bad, fix, tests, testsFrom, remote }) {
   const testsPath = tests ? resolve(tests) : undefined;
   if (testsPath && !existsSync(testsPath)) throw new BankError(`Tests not found: ${testsPath}`);
   return withTempDir('bank-compare-', async (work) => {
-    const clone = cloneForWork(join(work, 'repo'));
+    const clone = cloneForWork(join(work, 'repo'), { tags: 'all' });
     const target = remote ? resolveRemote(remote) : undefined;
     if (target) git(['fetch', '--quiet', target, '+refs/tags/*:refs/tags/*'], { cwd: clone });
     const trees = {};

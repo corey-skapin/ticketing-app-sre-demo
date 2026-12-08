@@ -238,6 +238,46 @@ test('publish --difficulty draws from that level and still seals the choice', { 
 const bare = (dir, args) => gitOut(['--git-dir', dir, ...args]);
 const GIT_IDENTITY = { GIT_AUTHOR_NAME: 'Bank Test', GIT_AUTHOR_EMAIL: 'bank-test@example.test' };
 
+// A clone of this checkout with a controlled tag set: only the v1 mainline tags the bank
+// builds on, never the bank-run tags (v2.*) that the real origin gains from live runs.
+function controlledClone(dest) {
+  gitOut(['clone', '--quiet', '--no-tags', repoRoot, dest]);
+  gitOut(['fetch', '--quiet', '--no-tags', repoRoot, '+refs/tags/v1.*:refs/tags/v1.*'], dest);
+  return dest;
+}
+
+test('the run number comes from the remote, not from unrelated tags in the working clone', { skip }, async (t) => {
+  const work = mkdtempSync(join(tmpdir(), 'bank-runno-'));
+  t.after(() => rmSync(work, { recursive: true, force: true, maxRetries: 3 }));
+  const remote = join(work, 'remote.git');
+  const clone = controlledClone(join(work, 'clone'));
+  gitOut(['init', '--quiet', '--bare', remote]);
+  cpSync(join(repoRoot, 'bank'), join(clone, 'bank'), { recursive: true });
+  cpSync(join(repoRoot, 'app', 'scripts'), join(clone, 'app', 'scripts'), { recursive: true });
+  cpSync(join(repoRoot, 'app', 'test', 'regression'), join(clone, 'app', 'test', 'regression'), { recursive: true });
+  symlinkSync(join(repoRoot, 'app', 'node_modules'), join(clone, 'app', 'node_modules'), 'junction');
+  // What a CI checkout with fetch-depth 0 holds: bank tags from earlier live runs.
+  const base = gitOut(['rev-parse', 'v1.2.0^{commit}'], clone);
+  for (const tag of ['v2.1.0', 'v2.2.0', 'v2.7.1']) gitOut(['tag', tag, base], clone);
+
+  const env = { ...process.env, ...GIT_IDENTITY, TICKETING_BANK_STATE: join(work, 'state') };
+  const dryRun = () => {
+    const result = spawnSync(process.execPath, [join(clone, 'app', 'scripts', 'bank.mjs'), 'publish', '--remote', remote,
+      '--seed', 'run-number', '--dry-run', '--json'], { cwd: clone, env, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  assert.deepEqual([dryRun().run, dryRun().tag], [1, 'v2.1.0'], 'an empty remote starts at run 1');
+
+  const real = spawnSync(process.execPath, [join(clone, 'app', 'scripts', 'bank.mjs'), 'publish', '--remote', remote,
+    '--seed', 'run-number', '--json'], { cwd: clone, env, encoding: 'utf8' });
+  assert.equal(real.status, 0, real.stderr + real.stdout);
+  assert.equal(JSON.parse(real.stdout).tag, 'v2.1.0', 'a tag already in the clone does not block the push');
+  assert.equal(bare(remote, ['tag', '--list']), 'v2.1.0');
+  assert.equal(dryRun().tag, 'v2.2.0', 'the next run follows what the remote holds');
+  assert.equal(gitOut(['tag', '--list', 'v2.*'], clone), 'v2.1.0\nv2.2.0\nv2.7.1', 'the clone keeps its own tags untouched');
+});
+
 test('release tags a mainline version in one command, and never moves a tag', { skip }, async (t) => {
   const { release } = await bank();
   Object.assign(process.env, GIT_IDENTITY);
@@ -246,8 +286,7 @@ test('release tags a mainline version in one command, and never moves a tag', { 
   const remote = join(work, 'remote.git');
   gitOut(['init', '--quiet', '--bare', remote]);
   // A main that reports 7.7.7, so no version here can collide with a real tag in this clone.
-  const source = join(work, 'source');
-  gitOut(['clone', '--quiet', repoRoot, source]);
+  const source = controlledClone(join(work, 'source'));
   const pkgFile = join(source, 'app', 'package.json');
   const pkgText = readFileSync(pkgFile, 'utf8');
   writeFileSync(pkgFile, pkgText.replace(/"version": "[^"]+"/, '"version": "7.7.7"'));
@@ -292,8 +331,8 @@ test('every remote command works from a real clone whose origin is a URL or path
   const stateDir = join(work, 'state');
   const clone = join(work, 'clone');
   gitOut(['init', '--quiet', '--bare', remote]);
-  // A real clone: its own origin is the remote, and it holds the tags but none of the bank runs.
-  gitOut(['clone', '--quiet', repoRoot, clone]);
+  // A real clone: its own origin is the remote, and it holds the v1 tags but none of the bank runs.
+  controlledClone(clone);
   gitOut(['remote', 'set-url', 'origin', remote], clone);
   // Run the script and bank under test, which may be newer than the committed ones.
   cpSync(join(repoRoot, 'bank'), join(clone, 'bank'), { recursive: true });
