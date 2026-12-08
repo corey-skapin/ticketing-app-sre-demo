@@ -1,0 +1,18 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index d2f8fe0..3e993b0 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -11,9 +11,10 @@ const DAYS_IN_CYCLE = 365;
+ const isoDate = (date) => date.toISOString().slice(0, 10);
+ 
+ function holdExpiry(booked) {
+-  const expires = new Date(booked.getTime());
+-  expires.setUTCMonth(expires.getUTCMonth() + 1);
+-  return expires;
++  const year = booked.getUTCFullYear();
++  const month = booked.getUTCMonth() + 1;
++  const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate();
++  return new Date(Date.UTC(year, month, Math.min(booked.getUTCDate(), lastDay)));
+ }
+ 
+ function createReservations() {

@@ -45,7 +45,7 @@ never moved, re-used or deleted.
 | --- | --- | --- |
 | Mainline | `v1.x.y` | Existing: `v1.1.0` and `v1.2.0` are good, `v1.3.0` is the deliberately bad release. `app/package.json` on `main` reports `1.4.0`, the first mainline release that carries the optional pieces (`LOG_LINE_*`, `ORDER_STORE_*`, and a simulated payment authorisation when no gateway is set). A default `v1.4.0` checkout is healthy. You tag it with `node app/scripts/bank.mjs release --version 1.4.0`; it is not created for you. A fix for a mainline problem is the next patch, for example `v1.4.1`. |
 | Friday rollback | `v1.2.0` good, `v1.3.0` bad | Unchanged. |
-| Friday blind | `v2.<run>.0` | One bank build per run. `<run>` counts up from 1 and is picked by the script from the tags that already exist, so two runs never collide. The name says nothing about which bug is inside. |
+| Friday blind | `v2.<run>.0` | One bank build per run. `<run>` counts up from 1 and is picked by the script from the tags on the remote you publish to (and your saved runs), not from the tags in your clone, so two runs never collide. The name says nothing about which bug is inside. |
 | Friday prove | `v2.<run>.1` | The fix for the same run, tagged after the fix is merged on the run's branch. `v2.<run>.0` is the bad build and `v2.<run>.1` the fix. |
 | Cross-layer | `v1.4.0` and later, plus settings. Reserved if you want a pinned build: `v3.<n>.0` | The order store is a setting on a mainline build, so it needs no build of its own. |
 | Red-team | `v1.4.0` and later, plus settings. Reserved if you want a pinned build: `v4.<n>.0` | The log-line hook is a setting on a mainline build. |
@@ -104,6 +104,7 @@ node app/scripts/bank.mjs publish --json
 In one step it:
 
 1. picks one bank entry at random (see [How the choice stays sealed](#how-the-choice-stays-sealed)),
+   from all entries or, with `--difficulty`, from one level,
 2. takes the next free run number `N`,
 3. commits the entry's fault on top of `v1.2.0`, bumps the version to `2.N.0`, and
    uses the entry's ordinary-sounding commit message,
@@ -126,10 +127,15 @@ Your script then waits until `zipUrl` answers 200 (the workflow takes a few
 minutes), sets `WEBSITE_RUN_FROM_PACKAGE` to it and restarts the app. The output
 never names the chosen entry.
 
-Options: `--seed <text>` makes the choice repeatable (rehearsals), `--exclude a,b`
-skips entries you used recently, `--dry-run` builds the commit and prints the plan
-without pushing or saving anything, `--remote` names where to push and defaults to
-`origin`, and `--state-dir <dir>` moves the saved run state.
+Options: `--seed <text>` makes the choice repeatable (rehearsals), `--difficulty
+easy|medium|hard` draws only from the entries of that level (still seeded by `--seed`),
+`--exclude a,b` skips entries you used recently (it combines with `--difficulty`), `--dry-run`
+builds the commit and prints the plan without pushing or saving anything, `--remote` names
+where to push and defaults to `origin`, and `--state-dir <dir>` moves the saved run state.
+If no entry is left after `--difficulty` and `--exclude`, the command stops with an error
+before it pushes anything. The output still never names the entry or its level. The SRE
+repo's blind runner passes its difficulty choice to `publish --difficulty`, so a run draws
+from one level; without it, any entry can be chosen.
 
 `--remote` takes a remote name such as `origin`, a URL or a local path, on every
 command that has it (`publish`, `publish-fix`, `release`, `compare`, `url`). A name is
@@ -185,7 +191,9 @@ Run [`publish`](#publishing-a-bank-build-without-anyone-typing-anything), deploy
 zip, send checkout traffic (the SRE repo's `Send-ReleaseTraffic.ps1` is enough: every
 entry triggers with one request at a time), and let the agent investigate. Counters
 start from zero when the app starts, and each entry's first failure arrives after a
-known number of checkouts (in the entry's metadata under `intermittent`). The last
+known number of checkouts (in the entry's metadata under `intermittent`). Send a few
+hundred checkouts so every entry has shown itself: the slowest to appear fails for the
+first time after about 90. The last
 good version to roll back to is `v1.2.0`. When you are ready, run `reveal --run N`.
 
 ### Friday prove
@@ -285,16 +293,23 @@ Each entry is a folder under `bank/<id>/`:
 | `tests/<id>.test.js` | The regression cases. They fail on the fault and pass on the fix. |
 | `reveal.md` | One paragraph for the reveal. |
 
-The starter entries are all deterministic and trigger with one request at a time,
-and each passes the base release's existing tests on the faulty build, so the
-release workflow publishes it:
+The entries are all deterministic and trigger with one request at a time, and each
+passes the base release's existing tests on the faulty build, so the release workflow
+publishes it. Each row describes only what you would see, not the cause. The levels run
+from `easy` (the telemetry names the failing code) through `medium` (an exception or log
+message points at a function or file, but you must work out the condition) to `hard` (the
+telemetry shows a symptom and little else).
 
-| Entry | Difficulty | What it is |
+| Entry | Difficulty | What you see |
 | --- | --- | --- |
-| `audit-sample` | easy | A periodic failure with a stack trace in a new audit feature. |
+| `audit-sample` | easy | Failures at a steady rhythm, each with a stack trace. |
 | `quote-cache-key` | medium | Failures that all share one property of the request. |
+| `seat-limit-edge` | medium | Failures whose message shows two equal numbers, one of them a limit. |
+| `month-end-expiry` | medium | Short runs of failures with dates in the message, then a long calm. |
+| `stale-promo-price` | medium | Short bursts of failures with two prices in the message, ending on their own. |
 | `retry-double-hold` | hard | No failures at all: some requests are slower and do something twice. |
 | `fee-rounding` | hard | Failures with two numbers in the message that differ by a cent. |
+| `seat-leak-upgrade` | hard | Healthy at first, then failures for one kind of request that grow until a restart. |
 
 To check entries offline, from `app/`:
 
@@ -327,6 +342,7 @@ Run these from a clone of this repository after `git fetch --tags` and
 | --- | --- |
 | Publish a random bank build | `node app/scripts/bank.mjs publish --json` |
 | Rehearse with a fixed choice | `node app/scripts/bank.mjs publish --seed <text> --json` |
+| Publish one level only | `node app/scripts/bank.mjs publish --difficulty medium --json` |
 | Preview without pushing | `node app/scripts/bank.mjs publish --dry-run --json` |
 | Zip URL of any tag | `node app/scripts/bank.mjs url --tag <tag>` |
 | Reveal | `node app/scripts/bank.mjs reveal --run <N>` |

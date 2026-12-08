@@ -1,0 +1,42 @@
+{
+  "id": "seat-limit-edge",
+  "title": "The largest allowed group booking is rejected",
+  "base": "v1.2.0",
+  "difficulty": { "level": 3, "label": "medium" },
+  "symptom": "About 1 checkout in 12 fails with HTTP 500 and a message about a per-order seat limit, yet the number in the message equals the limit. Every other checkout succeeds.",
+  "intermittent": {
+    "trigger": "The per-order limit check rejects a group of exactly 8 seats, the largest allowed. The simulated baskets include one 8-seat group in every cycle of 12.",
+    "ratePerRequest": 0.0833,
+    "firstOccurrence": "the 7th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions of type RangeError with the message 'Order <id> holds 8 seats, over the per-order limit of 8', with a stack whose top frame is validateQuantity in reservations.js",
+      "Failures at every 12th request, and the seat count in the message never changes",
+      "Failed requests only on this release; the previous release has none"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage contains 'per-order limit' | summarize count() by outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 11,
+    "contains": "if (seats >= MAX_SEATS_PER_ORDER) {",
+    "relatedLines": []
+  },
+  "release": { "commitMessage": "Enforce a per-order seat limit" },
+  "tests": {
+    "file": "seat-limit-edge.test.js",
+    "failOnFault": [
+      "the seventh checkout, a group of eight, succeeds",
+      "twenty-four checkouts all succeed"
+    ],
+    "passOnFault": [
+      "a group over the limit is still rejected",
+      "the first six checkouts succeed"
+    ]
+  }
+}

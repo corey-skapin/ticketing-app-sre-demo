@@ -1,0 +1,42 @@
+{
+  "id": "seat-leak-upgrade",
+  "title": "Seats taken from one tier are given back to another",
+  "base": "v1.2.0",
+  "difficulty": { "level": 4, "label": "hard" },
+  "symptom": "The app is healthy for the first minutes, then checkouts begin to fail with HTTP 500 and a message that a tier has too few seats available, although few orders are in flight. The failures are rare at first, become steady for one tier and never clear until the app restarts.",
+  "intermittent": {
+    "trigger": "Every fifth hold is upgraded to the next tier up, and the upgrade rewrites the tier on the hold. When the hold lapses its seats go back to the upgraded tier, not the one they came from, so the lower tier loses seats for good. The simulated baskets exhaust the standard tier after about 90 checkouts, and from then on every standard checkout fails.",
+    "ratePerRequest": 0.33,
+    "firstOccurrence": "the 90th checkout after the app starts",
+    "deterministic": true,
+    "needsParallelTraffic": false,
+    "resetsOnRestart": true
+  },
+  "appInsights": {
+    "where": "requests (resultCode 500) and exceptions, filtered by the release's releaseSha dimension",
+    "signals": [
+      "Exceptions with the message 'Not enough standard seats for order <id>: 3 requested, 2 available', always for the same tier",
+      "No failures for the first 89 checkouts, then rare ones, and about one request in three after a few hundred, with no change in traffic",
+      "A restart clears the failures until the leak builds up again, and the previous release has none"
+    ],
+    "kql": "exceptions | where customDimensions.releaseSha == '<release>' | where outerMessage startswith 'Not enough' | summarize count() by bin(timestamp, 5m), outerMessage"
+  },
+  "culprit": {
+    "file": "app/reservations.js",
+    "line": 40,
+    "contains": "hold.tier = next;",
+    "relatedLines": [21]
+  },
+  "release": { "commitMessage": "Upgrade every fifth hold to the next tier" },
+  "tests": {
+    "file": "seat-leak-upgrade.test.js",
+    "failOnFault": [
+      "the ninetieth checkout succeeds",
+      "three hundred checkouts all succeed"
+    ],
+    "passOnFault": [
+      "an upgraded hold is reported in the tier it was upgraded to",
+      "the first eighty-nine checkouts succeed"
+    ]
+  }
+}

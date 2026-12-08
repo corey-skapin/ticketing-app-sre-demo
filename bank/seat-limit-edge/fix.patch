@@ -1,0 +1,13 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index 27c73d6..58d2a6a 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -8,7 +8,7 @@ const MAX_SEATS_PER_ORDER = 8;
+ const GROUP_SIZES = [2, 4, 1, 6, 3, 2, 8, 5, 2, 1, 4, 3];
+ 
+ function validateQuantity(seats, orderId) {
+-  if (seats >= MAX_SEATS_PER_ORDER) {
++  if (seats > MAX_SEATS_PER_ORDER) {
+     throw new RangeError(`Order ${orderId} holds ${seats} seats, over the per-order limit of ${MAX_SEATS_PER_ORDER}`);
+   }
+ }

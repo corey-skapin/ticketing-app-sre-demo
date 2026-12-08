@@ -1,0 +1,12 @@
+diff --git a/app/reservations.js b/app/reservations.js
+index e4ab793..4638497 100644
+--- a/app/reservations.js
++++ b/app/reservations.js
+@@ -18,6 +18,7 @@ function createReservations() {
+ 
+   function applyPromotion(rate) {
+     discount = rate;
++    cache.clear();
+   }
+ 
+   function quote(tier, orderId) {

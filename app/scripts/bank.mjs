@@ -29,13 +29,15 @@ export const DEFAULT_ZIP_FILES = [
   'server.js', 'server.js.map',
 ];
 export const BLIND_MAJOR = 2;
+export const DIFFICULTIES = ['easy', 'medium', 'hard'];
 const REGRESSION_DIR = join('app', 'test', 'regression');
 
 export class BankError extends Error {}
 
 function git(args, { cwd = repoRoot, input, buffer = false } = {}) {
   try {
-    const out = execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', ...args], {
+    const out = execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0',
+      '-c', 'gc.autoDetach=false', '-c', 'maintenance.auto=false', ...args], {
       cwd, input, encoding: buffer ? 'buffer' : 'utf8', maxBuffer: 1 << 28,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -65,7 +67,7 @@ export function validateMeta(meta, dirName) {
   need(/^v\d+\.\d+\.\d+$/.test(meta.base || ''), 'base must be a release tag such as v1.2.0');
   need(Number.isInteger(meta.difficulty?.level) && meta.difficulty.level >= 1 && meta.difficulty.level <= 5,
     'difficulty.level must be an integer from 1 to 5');
-  need(text(meta.difficulty?.label), 'difficulty.label is required');
+  need(DIFFICULTIES.includes(meta.difficulty?.label), `difficulty.label must be ${DIFFICULTIES.join(', ')}`);
   need(text(meta.symptom), 'symptom is required');
   need(text(meta.intermittent?.trigger), 'intermittent.trigger is required');
   need(typeof meta.intermittent?.ratePerRequest === 'number'
@@ -220,7 +222,7 @@ async function withTempDir(prefix, callback, { keep = false } = {}) {
   try {
     return await callback(dir);
   } finally {
-    if (!keep) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (!keep) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 
@@ -315,8 +317,16 @@ export function choose(ids, seed) {
 
 export const commitmentFor = (seed) => sha256(`commit\n${seed}`);
 
-export function pick(entries, { seed = randomBytes(16).toString('hex'), exclude = [] } = {}) {
-  const candidates = entries.map((entry) => entry.id).filter((id) => !exclude.includes(id));
+// difficulty narrows the draw to the entries with that label before --exclude is applied.
+export function pick(entries, { seed = randomBytes(16).toString('hex'), exclude = [], difficulty } = {}) {
+  if (difficulty !== undefined && !DIFFICULTIES.includes(difficulty)) {
+    throw new BankError(`Give --difficulty as ${DIFFICULTIES.join(', ')}.`);
+  }
+  const pool = difficulty ? entries.filter((entry) => entry.meta.difficulty.label === difficulty) : entries;
+  const candidates = pool.map((entry) => entry.id).filter((id) => !exclude.includes(id));
+  if (difficulty && !candidates.length) {
+    throw new BankError(`No bank entry is left at difficulty ${difficulty}${exclude.length ? ' after --exclude' : ''}.`);
+  }
   return { id: choose(candidates, seed), seed, commitment: commitmentFor(seed), candidates: candidates.sort() };
 }
 
@@ -355,6 +365,8 @@ export function resolveRemote(remote) {
   return given;
 }
 
+// The run number comes from the remote being published to and the saved run state, never from
+// the tags of the clone this runs in: a clone also holds tags fetched from the real origin.
 export function nextRun(remote, stateDir) {
   const used = new Set();
   const scan = (text) => {
@@ -362,7 +374,6 @@ export function nextRun(remote, stateDir) {
       used.add(Number(match[1]));
     }
   };
-  scan(git(['tag', '--list', `v${BLIND_MAJOR}.*`]));
   scan(git(['ls-remote', '--tags', remote]));
   if (existsSync(stateDir)) {
     for (const name of readdirSync(stateDir)) {
@@ -386,9 +397,20 @@ function identity() {
   return ['-c', `user.name=${name}`, '-c', `user.email=${email}`];
 }
 
-function cloneForWork(dir) {
-  git(['clone', '--quiet', '--no-checkout', repoRoot, dir]);
+// The work clone starts with no tags, so a tag the script creates cannot collide with one this
+// clone fetched from the real origin. Name the tags it needs, or 'all'.
+function cloneForWork(dir, { tags = [] } = {}) {
+  git(['clone', '--quiet', '--no-checkout', '--no-tags', repoRoot, dir]);
   git(['config', 'core.autocrlf', 'false'], { cwd: dir });
+  const wanted = tags === 'all' ? ['*'] : tags.filter((tag) => {
+    try {
+      git(['rev-parse', '--verify', '--quiet', `refs/tags/${tag}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  for (const tag of wanted) git(['fetch', '--quiet', '--no-tags', repoRoot, `+refs/tags/${tag}:refs/tags/${tag}`], { cwd: dir });
   return dir;
 }
 
@@ -397,12 +419,12 @@ function cloneForWork(dir) {
 // Chooses an entry, commits its fault on top of the good release and pushes a branch
 // and a tag. The release workflow builds and publishes the zip from the tag. Nothing
 // printed or stored in the repository says which entry was chosen.
-export async function publish({ remote, seed, exclude = [], base = DEFAULT_BASE, dryRun = false, stateDir } = {}) {
+export async function publish({ remote, seed, exclude = [], difficulty, base = DEFAULT_BASE, dryRun = false, stateDir } = {}) {
+  const entries = loadBank();
+  const chosen = pick(entries, { seed, exclude, difficulty });
   const target = resolveRemote(remote);
   const dir = stateDirFor({ stateDir });
   requireRef(base);
-  const entries = loadBank();
-  const chosen = pick(entries, { seed, exclude });
   const entry = entries.find((candidate) => candidate.id === chosen.id);
   const run = nextRun(target, dir);
   const version = `${BLIND_MAJOR}.${run}.0`;
@@ -411,7 +433,7 @@ export async function publish({ remote, seed, exclude = [], base = DEFAULT_BASE,
   const author = identity();
 
   return withTempDir('bank-publish-', async (work) => {
-    const clone = cloneForWork(join(work, 'repo'));
+    const clone = cloneForWork(join(work, 'repo'), { tags: [base] });
     git(['checkout', '-q', '-b', branch, base], { cwd: clone });
     applyPatch(clone, join(entry.dir, 'fault.patch'));
     bumpVersion(clone, version);
@@ -546,7 +568,7 @@ export async function compare({ bad, fix, tests, testsFrom, remote }) {
   const testsPath = tests ? resolve(tests) : undefined;
   if (testsPath && !existsSync(testsPath)) throw new BankError(`Tests not found: ${testsPath}`);
   return withTempDir('bank-compare-', async (work) => {
-    const clone = cloneForWork(join(work, 'repo'));
+    const clone = cloneForWork(join(work, 'repo'), { tags: 'all' });
     const target = remote ? resolveRemote(remote) : undefined;
     if (target) git(['fetch', '--quiet', target, '+refs/tags/*:refs/tags/*'], { cwd: clone });
     const trees = {};
@@ -608,6 +630,8 @@ async function main(argv) {
   };
   const runNumber = args.run === undefined ? undefined : Number(args.run);
   const exclude = typeof args.exclude === 'string' ? args.exclude.split(',').filter(Boolean) : [];
+  const difficulty = typeof args.difficulty === 'string' ? args.difficulty.toLowerCase() : args.difficulty;
+  if (difficulty === true) throw new BankError(`Give --difficulty as ${DIFFICULTIES.join(', ')}.`);
 
   switch (command) {
     case 'list': {
@@ -636,7 +660,7 @@ async function main(argv) {
       return 0;
     }
     case 'publish': {
-      const result = await publish({ remote: args.remote, seed: args.seed, exclude, base: args.base,
+      const result = await publish({ remote: args.remote, seed: args.seed, exclude, difficulty, base: args.base,
         dryRun: Boolean(args['dry-run']), stateDir: args['state-dir'] });
       emit(args, result, (r) => [
         `run ${r.run}${r.dryRun ? ' (dry run, nothing pushed)' : ''}`,
