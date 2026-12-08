@@ -36,7 +36,8 @@ export class BankError extends Error {}
 
 function git(args, { cwd = repoRoot, input, buffer = false } = {}) {
   try {
-    const out = execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', ...args], {
+    const out = execFileSync('git', ['-c', 'core.autocrlf=false', '-c', 'core.safecrlf=false', '-c', 'gc.auto=0',
+      '-c', 'gc.autoDetach=false', '-c', 'maintenance.auto=false', ...args], {
       cwd, input, encoding: buffer ? 'buffer' : 'utf8', maxBuffer: 1 << 28,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
@@ -221,7 +222,7 @@ async function withTempDir(prefix, callback, { keep = false } = {}) {
   try {
     return await callback(dir);
   } finally {
-    if (!keep) rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+    if (!keep) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 }
 

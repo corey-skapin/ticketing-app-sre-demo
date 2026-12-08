@@ -12,12 +12,23 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { execFileSync, spawnSync } = require('node:child_process');
 const {
-  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync,
+  copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync: removePath, statSync, symlinkSync,
   writeFileSync,
 } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { pathToFileURL } = require('node:url');
+
+// Git's background work (auto gc, maintenance, receive-pack's gc) can write into a temp repo
+// while a test removes it, which fails with ENOTEMPTY. Turn it off for every git this file
+// starts, including the ones the scripts under test start, and retry the removal.
+const GIT_QUIET = [['gc.auto', '0'], ['gc.autoDetach', 'false'], ['maintenance.auto', 'false'], ['receive.autogc', 'false']];
+process.env.GIT_CONFIG_COUNT = String(GIT_QUIET.length);
+GIT_QUIET.forEach(([key, value], i) => {
+  process.env[`GIT_CONFIG_KEY_${i}`] = key;
+  process.env[`GIT_CONFIG_VALUE_${i}`] = value;
+});
+const rmSync = (dir, options) => removePath(dir, { ...options, maxRetries: 5, retryDelay: 100 });
 
 const repoRoot = join(__dirname, '..', '..');
 const bank = () => import(pathToFileURL(join(__dirname, '..', 'scripts', 'bank.mjs')).href);
